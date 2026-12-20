@@ -2,6 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
 <title>WebUSB and WebAssembly RTL-SDR Example</title>
 </head>
 <body>
@@ -165,7 +166,25 @@ navigator.usb.getDevices()
 
 function toggle_rainbow() {}
 function toggle_phosphor() {}
-function toggle_background() {}
+
+var dark_mode = false;
+function change_color(v) {}
+
+function set_dark_mode(dark) {
+	dark_mode = dark;
+	document.documentElement.style.colorScheme = dark ? "dark" : "light";
+	document.body.style.color = dark ? "white" : "black";
+	document.body.style.backgroundColor = dark ? "black" : "white";
+	change_color(dark ? 0x00ffffff : 0);
+}
+
+function toggle_background() {
+	set_dark_mode(!dark_mode);
+}
+
+const dark_scheme = window.matchMedia("(prefers-color-scheme: dark)");
+dark_scheme.addEventListener("change", e => set_dark_mode(e.matches));
+set_dark_mode(dark_scheme.matches);
 
 WebAssembly.instantiateStreaming(fetch("webfm.wasm"))
 	.then(obj => {
@@ -178,18 +197,8 @@ WebAssembly.instantiateStreaming(fetch("webfm.wasm"))
 		change_type = wasm.change_type;
 		toggle_rainbow = wasm.toggle_rainbow;
 		toggle_phosphor = wasm.toggle_phosphor;
-		toggle_background = () => {
-			const style = document.body.style;
-			if (style.backgroundColor == "black") {
-				wasm.change_color(0);
-				style.color = "black";
-				style.backgroundColor = "white";
-			} else {
-				wasm.change_color(0x00ffffff);
-				style.color = "white";
-				style.backgroundColor = "black";
-			}
-		}
+		change_color = wasm.change_color;
+		set_dark_mode(dark_mode);
 
 		const length = wasm.input_length();
 		var input = new Uint8Array(buffer, wasm.input_pointer(), 2 * length);
