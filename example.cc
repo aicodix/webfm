@@ -257,7 +257,7 @@ DSP::NormalizeIQ<cmplx> normalize;
 DSP::FMD5<cmplx> demod;
 DSP::Biquad<float, float> notch, bandpass;
 DSP::Differentiator<float> diff;
-DSP::BiquadCascade<cmplx, float, 2> aalp;
+DSP::BiquadCascade<cmplx, float, 4> aalp;
 DSP::EMA<cmplx, float> deemp, bias;
 
 void produce_output()
@@ -270,14 +270,10 @@ void produce_output()
 		float pilot = bandpass(phase);
 		float level = notch(phase);
 		float twice = pilot * diff(pilot);
-		float l = 0.f, r = 0.f;
-		if (mono)
-			l = r = level;
-		else if (twice >= 0.f)
-			l = 2.f * level;
-		else
-			r = 2.f * level;
-		cmplx tmp(l, r);
+		float side = 0.f;
+		if (!mono)
+			side = 1.5707963f * (twice >= 0.f ? level : -level);
+		cmplx tmp(level + side, level - side);
 		tmp = aalp(tmp);
 		if (cur_ipos >= cur_irate) {
 			tmp = deemp(tmp);
