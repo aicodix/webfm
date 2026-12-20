@@ -296,9 +296,9 @@ function RTL2832U(usb) {
 	}
 
 	function i2c_writeRegMask(addr, reg, value, mask) {
-		let tmp = i2c_readReg(addr, reg);
-		let val = (tmp & ~mask) | (value & mask);
-		return i2c_writeReg(addr, reg, val);
+		return i2c_readReg(addr, reg)
+			.then(tmp => i2c_writeReg(addr, reg,
+				(tmp & ~mask) | (value & mask)));
 	}
 
 	function I2C(addr) {
