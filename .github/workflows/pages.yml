@@ -1,4 +1,4 @@
-name: Build and deploy to GitHub Pages
+name: Deploy to GitHub Pages
 
 on:
   push:
@@ -22,14 +22,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
-        with:
-          repository: aicodix/dsp
-          path: dsp
-      - name: Install Clang and LLD
-        run: sudo apt-get update && sudo apt-get install -y clang lld
-      - name: Build
-        run: make DSP=dsp
       - name: Collect site
         run: |
           mkdir site
