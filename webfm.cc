@@ -6,7 +6,7 @@ Copyright 2019 Ahmet Inan <inan@aicodix.de>
 
 #include "quirks.hh"
 #include "complex.hh"
-#include "example.hh"
+#include "webfm.hh"
 #include "decibel.hh"
 #include "fft.hh"
 #include "ema.hh"
