@@ -5,6 +5,8 @@ WFM, mono NFM, I/Q scope, spectrum and spectrogram.
 
 Supported tuners: Elonics E4000 and Rafael Micro R820T.
 
+Try it here: <https://aicodix.github.io/webfm/>
+
 ## Build
 
 Needs Clang and LLD with the WebAssembly target, and the
@@ -12,8 +14,10 @@ Needs Clang and LLD with the WebAssembly target, and the
 
 ```
 git clone https://github.com/aicodix/dsp.git ~/dsp
-make example.wasm
+make
 ```
+
+Use `make DSP=/path/to/dsp` if the library is somewhere else.
 
 ## Run
 
