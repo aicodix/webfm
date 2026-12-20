@@ -29,9 +29,9 @@ Disconnect before leaving the page.
 
 ## Credits
 
-The tuner and USB drivers are JavaScript ports of
-[osmocom rtl-sdr](https://github.com/osmocom/rtl-sdr), with ideas taken from
-the Linux kernel drivers and
-[Google's Radio Receiver](https://github.com/google/radioreceiver).
+The tuner and USB drivers were written from scratch in JavaScript. Register
+numbers and values were taken from
+[osmocom rtl-sdr](https://github.com/osmocom/rtl-sdr), the Linux kernel drivers
+and [Google's Radio Receiver](https://github.com/google/radioreceiver).
 
 See [LICENSE](LICENSE) for the license.
