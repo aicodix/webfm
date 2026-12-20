@@ -7,7 +7,7 @@ DSP ?= $(HOME)/dsp
 CXXFLAGS = -ffreestanding -fvisibility=hidden --target=wasm32
 LDFLAGS = -nostdlib -Wl,--allow-undefined,--export-dynamic,--export=__wasm_call_ctors
 
-CXXFLAGS += -std=c++11 -W -Wall -Ofast -fno-exceptions -fno-rtti
+CXXFLAGS += -std=c++11 -W -Wall -O3 -ffast-math -fno-exceptions -fno-rtti
 CXXFLAGS += -I$(DSP)
 
 example.wasm: example.cc example.hh
