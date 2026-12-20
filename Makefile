@@ -10,11 +10,5 @@ LDFLAGS = -nostdlib -Wl,--allow-undefined,--export-dynamic,--export=__wasm_call_
 CXXFLAGS += -std=c++11 -W -Wall -O3 -ffast-math -fno-exceptions -fno-rtti
 CXXFLAGS += -I$(DSP)
 
-webfm.wasm: webfm.cc webfm.hh
+webfm.wasm: webfm.cc webfm.hh quirks.hh
 	clang++ $(CXXFLAGS) $(LDFLAGS) -o webfm.wasm webfm.cc
-
-.PHONY: clean
-
-clean:
-	rm -f webfm.wasm
-
