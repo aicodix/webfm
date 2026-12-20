@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="color-scheme" content="light dark">
 <title>WebUSB and WebAssembly RTL-SDR Example</title>
+<style>
+#controls { display: flex; flex-wrap: wrap; gap: 8px; }
+#controls fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
+#gain-slider { width: 200px; }
+#gain-value { min-width: 4em; }
+</style>
 </head>
 <body>
 <script src="e4000.js"></script>
@@ -320,27 +326,39 @@ This code is released under the <a href="https://landley.net/toybox/license.html
 Don't forget to disconnect when leaving this page.
 Below is the output of this example:
 </p>
-<p id="buttons">
-<button id="rainbow-toggle" onclick="toggle_rainbow();">toggle rainbow</button>
-<button id="phosphor-toggle" onclick="toggle_phosphor();">toggle phosphor</button>
-<button id="background-toggle" onclick="toggle_background();">toggle background</button>
+<div id="controls">
+<fieldset>
+<legend>Receiver</legend>
 <button id="device-toggle" onclick="toggle_device(this);">Connect</button>
 <button id="status-bar" disabled>Not connected</button>
 <button id="actual-freq" disabled>Actual frequency</button>
-<select onchange="change_region(this.value)">
-<option value="1" selected>Europe and Asia</option>
-<option value="2">The Americas</option>
-<option value="0">No de-emphasis</option>
-</select>
+</fieldset>
+<fieldset>
+<legend>Gain</legend>
+<label><input type="checkbox" id="gain-auto" autocomplete="off" onchange="change_gain()" checked disabled>auto</label>
+<input type="range" id="gain-slider" autocomplete="off" min="0" max="0" step="1" oninput="manual_gain()" disabled>
+<span id="gain-value"></span>
+</fieldset>
+<fieldset>
+<legend>Audio</legend>
 <select onchange="change_type(this.value)">
 <option value="0" selected>Stereo WFM</option>
 <option value="1">Mono WFM</option>
 <option value="2">Mono NFM</option>
 </select>
-<label><input type="checkbox" id="gain-auto" autocomplete="off" onchange="change_gain()" checked disabled>auto gain</label>
-<input type="range" id="gain-slider" autocomplete="off" min="0" max="0" step="1" oninput="manual_gain()" disabled>
-<span id="gain-value"></span>
-</p>
+<select onchange="change_region(this.value)">
+<option value="1" selected>Europe and Asia</option>
+<option value="2">The Americas</option>
+<option value="0">No de-emphasis</option>
+</select>
+</fieldset>
+<fieldset>
+<legend>Display</legend>
+<button id="rainbow-toggle" onclick="toggle_rainbow();">toggle rainbow</button>
+<button id="phosphor-toggle" onclick="toggle_phosphor();">toggle phosphor</button>
+<button id="background-toggle" onclick="toggle_background();">toggle background</button>
+</fieldset>
+</div>
 <p id="output" onmousemove="mouseMove(event);" onmousedown="mouseDown(event);" onmouseup="mouseUp(event);">
 <canvas id="scope"></canvas><br />
 <canvas id="spectrum"></canvas><br />
