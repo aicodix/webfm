@@ -1,0 +1,37 @@
+# WebUSB and WebAssembly RTL-SDR Example
+
+FM radio receiver for RTL-SDR dongles that runs in the browser: stereo and mono
+WFM, mono NFM, I/Q scope, spectrum and spectrogram.
+
+Supported tuners: Elonics E4000 and Rafael Micro R820T.
+
+## Build
+
+Needs Clang and LLD with the WebAssembly target, and the
+[aicodix DSP library](https://github.com/aicodix/dsp) in `~/dsp`:
+
+```
+git clone https://github.com/aicodix/dsp.git ~/dsp
+make example.wasm
+```
+
+## Run
+
+WebUSB needs a browser that supports it, such as Chrome, and a page served
+from HTTPS or localhost:
+
+```
+python3 -m http.server
+```
+
+Open <http://localhost:8000/>, click "Connect" and drag the spectrum to tune.
+Disconnect before leaving the page.
+
+## Credits
+
+The tuner and USB drivers are JavaScript ports of
+[osmocom rtl-sdr](https://github.com/osmocom/rtl-sdr), with ideas taken from
+the Linux kernel drivers and
+[Google's Radio Receiver](https://github.com/google/radioreceiver).
+
+See [LICENSE](LICENSE) for the license.
