@@ -43,6 +43,7 @@ function RTL2832U(usb) {
 
 	var tuner;
 	var int_freq = 0;
+	var tuner_queue = Promise.resolve();
 
 	function powerUp() {
 		return usb.open()
@@ -131,9 +132,7 @@ function RTL2832U(usb) {
 	}
 
 	function shutDown() {
-		return enableI2C()
-			.then(tuner.shutDown)
-			.then(disableI2C)
+		return withTuner(() => tuner.shutDown())
 			.then(() => usb.releaseInterface(0))
 			.then(() => usb.close());
 	}
@@ -187,11 +186,32 @@ function RTL2832U(usb) {
 			.then(() => demodWriteReg(1, 0x01, 0x10));
 	}
 
+	// one after another, so they do not switch off I2C for each other
+	function withTuner(func) {
+		let result = tuner_queue
+			.then(enableI2C)
+			.then(func)
+			.then(value => disableI2C().then(() => value),
+				error => disableI2C().then(() => Promise.reject(error)));
+		tuner_queue = result.catch(() => {});
+		return result;
+	}
+
 	function setCenterFrequency(freq) {
-		return enableI2C()
-			.then(() => tuner.setFrequency(freq + int_freq))
-			.then(actual => disableI2C()
-				.then(() => actual - int_freq));
+		return withTuner(() => tuner.setFrequency(freq + int_freq))
+			.then(actual => actual - int_freq);
+	}
+
+	function getGains() {
+		return tuner.getGains();
+	}
+
+	function setAutoGain() {
+		return withTuner(() => tuner.setAutoGain());
+	}
+
+	function setManualGain(index) {
+		return withTuner(() => tuner.setManualGain(index));
 	}
 
 	function resetBuffer() {
@@ -332,6 +352,9 @@ function RTL2832U(usb) {
 		shutDown: shutDown,
 		setSampleRate: setSampleRate,
 		setCenterFrequency: setCenterFrequency,
+		getGains: getGains,
+		setAutoGain: setAutoGain,
+		setManualGain: setManualGain,
 		resetBuffer: resetBuffer,
 		readSamples: readSamples
 	};

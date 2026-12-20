@@ -90,6 +90,11 @@ function R820T(i2c) {
 	const VCO_MAX = VCO_MIN * 2;
 	const SDM_MAX = 0x8000;
 
+	// gain in 0.1 dB added by each step
+	const LNA_STEPS = [0, 9, 13, 40, 38, 13, 31, 22, 26, 31, 26, 14, 19, 5, 35, 13];
+	const MIXER_STEPS = [0, 5, 10, 10, 19, 9, 10, 25, 17, 10, 8, 16, 13, 6, 3];
+	const GAIN_SETTINGS = gainSettings();
+
 	const SHADOW_START = 5;
 	const SHADOW_REGS = [
 		0x83, 0x32, 0x75,
@@ -177,6 +182,33 @@ function R820T(i2c) {
 			// VGA auto gain is controlled by vagc pin .. huh?
 			// for now: manual gain -1.5dB
 			.then(() => writeRegMask(0x0c, 0x03, 0x1f));
+	}
+
+	// raise LNA and mixer gain in turns
+	function gainSettings() {
+		let gain = 0, lna = 0, mix = 0;
+		let list = [{GAIN: 0, LNA: 0, MIX: 0}];
+		while (lna < LNA_STEPS.length - 1) {
+			gain += LNA_STEPS[++lna];
+			list.push({GAIN: gain / 10, LNA: lna, MIX: mix});
+			if (mix < MIXER_STEPS.length - 1) {
+				gain += MIXER_STEPS[++mix];
+				list.push({GAIN: gain / 10, LNA: lna, MIX: mix});
+			}
+		}
+		return list;
+	}
+
+	function getGains() {
+		return GAIN_SETTINGS.map(e => e.GAIN);
+	}
+
+	function setManualGain(index) {
+		let tmp = GAIN_SETTINGS[index];
+			// LNA gain manual
+		return writeRegMask(0x05, 0x10 | tmp.LNA, 0x1f)
+			// Mixer gain manual, VGA stays as it is
+			.then(() => writeRegMask(0x07, tmp.MIX, 0x1f));
 	}
 
 	function calibrate() {
@@ -327,7 +359,9 @@ function R820T(i2c) {
 		powerUp: powerUp,
 		shutDown: shutDown,
 		setFrequency: setFrequency,
-		setAutoGain: setAutoGain
+		setAutoGain: setAutoGain,
+		getGains: getGains,
+		setManualGain: setManualGain
 	};
 }
 

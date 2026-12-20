@@ -27,6 +27,8 @@ function E4000(i2c) {
 	const E4K_REG_FILT1 = 0x10;
 	const E4K_REG_FILT2 = 0x11;
 	const E4K_REG_FILT3 = 0x12;
+	const E4K_REG_GAIN1 = 0x14;
+	const E4K_REG_GAIN2 = 0x15;
 	const E4K_REG_AGC1 = 0x1a;
 	const E4K_REG_AGC4 = 0x1d;
 	const E4K_REG_AGC5 = 0x1e;
@@ -63,6 +65,24 @@ function E4000(i2c) {
 		{FREQ: 667000000, REG: TWOPM|2, MULT: 6},
 		{FREQ:1200000000, REG: TWOPM|1, MULT: 4},
 		{FREQ:2300000000, REG: TWOPM|0, MULT: 2}
+	];
+
+	// combined LNA and mixer gain in dB, sorted
+	const GAIN_SETTINGS = [
+		{GAIN: -1.0, LNA:  0, MIX: 0},
+		{GAIN:  1.5, LNA:  1, MIX: 0},
+		{GAIN:  4.0, LNA:  4, MIX: 0},
+		{GAIN:  6.5, LNA:  5, MIX: 0},
+		{GAIN:  9.0, LNA:  6, MIX: 0},
+		{GAIN: 11.5, LNA:  7, MIX: 0},
+		{GAIN: 14.0, LNA:  8, MIX: 0},
+		{GAIN: 16.5, LNA:  9, MIX: 0},
+		{GAIN: 19.0, LNA: 10, MIX: 0},
+		{GAIN: 21.5, LNA: 11, MIX: 0},
+		{GAIN: 24.0, LNA: 12, MIX: 0},
+		{GAIN: 29.0, LNA: 13, MIX: 0},
+		{GAIN: 34.0, LNA: 14, MIX: 0},
+		{GAIN: 42.0, LNA: 14, MIX: 1}
 	];
 
 	function getName() {
@@ -169,12 +189,28 @@ function E4000(i2c) {
 			.then(() => i2c.writeRegMask(E4K_REG_AGC11, 0, 0x7));
 	}
 
+	function getGains() {
+		return GAIN_SETTINGS.map(e => e.GAIN);
+	}
+
+	function setManualGain(index) {
+		let tmp = GAIN_SETTINGS[index];
+			// Set LNA mode to manual
+		return i2c.writeRegMask(E4K_REG_AGC1, E4K_AGC_MOD_SERIAL, E4K_AGC1_MOD_MASK)
+			// Set Mixer Gain Control to manual
+			.then(() => i2c.writeRegMask(E4K_REG_AGC7, 0, E4K_AGC7_MIX_GAIN_AUTO))
+			.then(() => i2c.writeRegMask(E4K_REG_GAIN1, tmp.LNA, 0x0f))
+			.then(() => i2c.writeRegMask(E4K_REG_GAIN2, tmp.MIX, 0x01));
+	}
+
 	return {
 		getName: getName,
 		powerUp: powerUp,
 		shutDown: shutDown,
 		setFrequency: setFrequency,
-		setAutoGain: setAutoGain
+		setAutoGain: setAutoGain,
+		getGains: getGains,
+		setManualGain: setManualGain
 	};
 }
 

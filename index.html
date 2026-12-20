@@ -51,6 +51,48 @@ function change_freq(freq) {
 	}
 }
 
+var gains = [];
+var gain_next = false;
+var gain_busy = false;
+
+function init_gain() {
+	let slider = document.getElementById("gain-slider");
+	let last = gains[slider.value];
+	gains = rtl.getGains();
+	slider.max = gains.length - 1;
+		// keep the gain when changing to another tuner
+	let index = gains.findIndex(e => e >= last);
+	slider.value = last == undefined ? gains.length >> 1 : index < 0 ? gains.length - 1 : index;
+	slider.disabled = false;
+	document.getElementById("gain-auto").disabled = false;
+	change_gain();
+}
+
+function change_gain() {
+	let auto = document.getElementById("gain-auto").checked;
+	let index = Number(document.getElementById("gain-slider").value);
+	document.getElementById("gain-value").textContent = auto ? "auto" : gains[index] + " dB";
+	if (gain_busy) {
+		gain_next = true;
+		return;
+	}
+	gain_busy = true;
+	(auto ? rtl.setAutoGain() : rtl.setManualGain(index))
+		.catch(handle_error)
+		.then(() => {
+			gain_busy = false;
+			if (gain_next) {
+				gain_next = false;
+				change_gain();
+			}
+		});
+}
+
+function manual_gain() {
+	document.getElementById("gain-auto").checked = false;
+	change_gain();
+}
+
 var down = false;
 var start_pos;
 var start_freq;
@@ -101,6 +143,7 @@ function powerUp(device) {
 			read_samples = rtl.readSamples;
 			set_center_freq = rtl.setCenterFrequency;
 			change_freq(current_freq);
+			init_gain();
 		});
 }
 
@@ -121,6 +164,8 @@ function disconnect(button) {
 	update_status("Disconnected");
 	read_samples = not_connected;
 	set_center_freq = not_connected;
+	document.getElementById("gain-slider").disabled = true;
+	document.getElementById("gain-auto").disabled = true;
 	rtl.shutDown().catch(handle_error);
 }
 
@@ -292,6 +337,9 @@ Below is the output of this example:
 <option value="1">Mono WFM</option>
 <option value="2">Mono NFM</option>
 </select>
+<label><input type="checkbox" id="gain-auto" autocomplete="off" onchange="change_gain()" checked disabled>auto gain</label>
+<input type="range" id="gain-slider" autocomplete="off" min="0" max="0" step="1" oninput="manual_gain()" disabled>
+<span id="gain-value"></span>
 </p>
 <p id="output" onmousemove="mouseMove(event);" onmousedown="mouseDown(event);" onmouseup="mouseUp(event);">
 <canvas id="scope"></canvas><br />
