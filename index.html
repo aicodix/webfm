@@ -10,15 +10,15 @@
 #gain-slider { width: 200px; }
 #gain-value { min-width: 4em; }
 #width { min-width: 6.5em; }
-#rds { flex: 1 1 100%; }
-#rds-ps { font-family: monospace; font-size: 1.4em; font-weight: bold; white-space: pre; min-width: 8ch; }
-#rds-rt { flex: 1 1 24em; }
-#rds-info { font-size: smaller; }
-#rds-more { flex: 1 1 100%; font-size: smaller; }
-#rds-more:empty { display: none; }
-#rds-af { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 0.3em; align-items: center; font-size: smaller; }
-#rds-af:empty { display: none; }
-#rds-af button { font-size: inherit; padding: 0.1em 0.4em; }
+#controls #rds { display: block; flex: 1 1 100%; min-width: 0; min-inline-size: 0; }
+/* fixed lines, cut with an ellipsis, so new RDS does not move the page; the whole text is in the tooltip */
+.rds-line { height: 1.5em; line-height: 1.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: smaller; }
+.rds-line:first-of-type { height: 2em; line-height: 2em; font-size: inherit; }
+#rds-ps { display: inline-block; width: 8ch; font-family: monospace; font-size: 1.4em; font-weight: bold; white-space: pre; vertical-align: bottom; }
+#rds-rt { margin-left: 1em; }
+#rds-af { display: flex; flex-wrap: nowrap; gap: 0.3em; align-items: center; height: 2.2em; overflow-x: auto; overflow-y: hidden;
+	scrollbar-width: thin; white-space: nowrap; font-size: smaller; }
+#rds-af button { font-size: inherit; padding: 0.1em 0.4em; flex: none; }
 #rds-af button:disabled { font-weight: bold; }
 #rds-log { max-height: 30em; overflow: auto; margin: 0.5em 0 0; font-size: smaller; }
 #rds-counts { font-size: smaller; }
@@ -61,11 +61,10 @@ on a computer or an Android device.
 </fieldset>
 <fieldset id="rds">
 <legend>RDS</legend>
-<span id="rds-ps" title="the name of the station"></span>
-<span id="rds-rt" title="RadioText"></span>
-<span id="rds-info"></span>
-<span id="rds-more"></span>
-<span id="rds-af" title="the frequencies of this programme the station names, kept while hopping between them"></span>
+<div class="rds-line"><span id="rds-ps" title="the name of the station"></span><span id="rds-rt" title="RadioText"></span></div>
+<div class="rds-line" id="rds-info"></div>
+<div class="rds-line" id="rds-more"></div>
+<div id="rds-af" title="the frequencies of this programme the station names, kept while hopping between them"></div>
 </fieldset>
 <fieldset>
 <legend>Gain</legend>
@@ -304,6 +303,7 @@ function show_rds(state) {
 	}
 	ps.textContent = state.ps || "\u2026";
 	rt.textContent = state.rt;
+	rt.title = state.rt || "RadioText";
 	const parts = [];
 	if (state.pty) {
 		const names = document.getElementById("region").value == "2" ? pty_rbds : pty_rds;
@@ -344,7 +344,8 @@ function show_rds(state) {
 		more.push("other network " + other.pi.toString(16).toUpperCase().padStart(4, "0") + (other.ps ? " " + other.ps.trim() : ""));
 	if (state.apps.length)
 		more.push("applications: " + state.apps.join(", "));
-	document.getElementById("rds-more").textContent = more.join(" \u00b7 ");
+	const extra = document.getElementById("rds-more");
+	extra.textContent = extra.title = more.join(" \u00b7 ");
 	show_af(state);
 	remember_name(state);
 }
