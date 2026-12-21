@@ -38,6 +38,7 @@ int cur_opos = 0;
 int cur_knee = 15000;
 int cur_cutoff = 100000;
 bool mono = false;
+bool blend = true;
 
 template <typename TYPE, int WIDTH, int HEIGHT>
 struct Image {
@@ -320,6 +321,7 @@ DSP::BiquadCascade<cmplx, float, 4> aalp;
 DSP::EMA<cmplx, float> deemp, bias;
 DSP::BiquadCascade<float, float, 4> mpxlp;
 
+
 float decibel(float power)
 {
 	// 10*l(2)/l(10)
@@ -378,6 +380,48 @@ void draw_stereo()
 	}
 }
 
+// Automatic stereo blend: the quadrature of the 38 kHz subcarrier carries
+// nothing from the station, so after the same filters as L-R it measures the
+// noise in L-R. Compared with the power of L+R, the stereo width follows.
+DSP::BiquadCascade<float, float, 4> quadlp;
+DSP::EMA<float, float> quad_deemp, quad_bias;
+float quad_cos, pilot_prev, pilot_prev2, level_prev;
+float main_pwr, noise_pwr, blend_gain = 1.f, blend_alpha, blend_fast, blend_slow;
+// the meter ignores the first half second after starting, tuning or changing
+// the mode, as the filters settle, and then starts with a running mean
+int blend_warmup, blend_count;
+
+void blend_restart()
+{
+	blend_warmup = cur_orate / 2;
+	blend_count = 0;
+}
+// full stereo above BLEND_STEREO dB of L+R over the noise in L-R, mono below BLEND_MONO
+static constexpr float BLEND_MONO = 15.f, BLEND_STEREO = 30.f;
+
+cmplx stereo_blend(cmplx lr, float quad)
+{
+	float m = 0.5f * (lr.real() + lr.imag());
+	float s = 0.5f * (lr.real() - lr.imag());
+	if (blend_warmup > 0) {
+		--blend_warmup;
+		s *= blend_gain;
+		return cmplx(m + s, m - s);
+	}
+	float alpha = max(1.f / ++blend_count, blend_alpha);
+	main_pwr = DSP::lerp(main_pwr, m * m, alpha);
+	noise_pwr = DSP::lerp(noise_pwr, quad * quad, alpha);
+	float target = 1.f;
+	if (blend) {
+		float snr = decibel(main_pwr + 1e-20f) - decibel(noise_pwr + 1e-20f);
+		target = min(max((snr - BLEND_MONO) / (BLEND_STEREO - BLEND_MONO), 0.f), 1.f);
+	}
+		// narrow quickly when a station fades, widen slowly
+	blend_gain += (target - blend_gain) * (target < blend_gain ? blend_fast : blend_slow);
+	s *= blend_gain;
+	return cmplx(m + s, m - s);
+}
+
 void produce_output()
 {
 	for (int i = 0; i < INPUT; ++i) {
@@ -398,15 +442,30 @@ void produce_output()
 		}
 		float pilot = bandpass(phase);
 		float level = notch(phase);
-		float twice = pilot * diff(pilot);
-		float side = 0.f;
-		if (!mono)
+		float delta = diff(pilot);
+		float twice = pilot * delta;
+		float side = 0.f, quad = 0.f;
+		if (!mono) {
 			side = 1.5707963f * (twice >= 0.f ? level : -level);
+				// the cosine from the central difference around the previous
+				// pilot sample, so it and the sine are of the same moment,
+				// as is the previous multiplex sample they switch
+			float c = quad_cos * (pilot - pilot_prev2), s = pilot_prev;
+			quad = 1.5707963f * (c * c >= s * s ? level_prev : -level_prev);
+		}
+		pilot_prev2 = pilot_prev;
+		pilot_prev = pilot;
+		level_prev = level;
 		cmplx tmp(level + side, level - side);
 		tmp = aalp(tmp);
+		quad = quadlp(quad);
 		if (cur_ipos >= cur_irate) {
 			tmp = deemp(tmp);
 			tmp -= bias(tmp);
+			quad = quad_deemp(quad);
+			quad -= quad_bias(quad);
+			if (!mono)
+				tmp = stereo_blend(tmp, quad);
 			samples[cur_opos] = tmp;
 			plot_stereo(tmp.real(), tmp.imag());
 			cur_opos = min(cur_opos+1, SAMPLES-1);
@@ -484,6 +543,8 @@ void process_input()
 void shift_spectrum(int bins, int skip)
 {
 	rf_skip = skip;
+		// tuned, maybe to another station
+	blend_restart();
 	if (!bins)
 		return;
 	bins = min(max(bins, -BINS), BINS);
@@ -513,6 +574,12 @@ void change_mpx_top(int dB)
 	mpx_top = dB;
 }
 
+// the stereo width of the blend in percent, -1 in mono
+int blend_width()
+{
+	return mono ? -1 : int(nearbyint(100.f * blend_gain));
+}
+
 void consumed_output(int len)
 {
 	len = min(len, cur_opos);
@@ -535,7 +602,10 @@ void change_irate(int rate)
 	notch.notch(19000, rate, 24);
 	bandpass.bandpass(19000, rate, 24);
 	aalp.lowpass(15000, rate);
+	quadlp.lowpass(15000, rate);
 	mpxlp.lowpass(100000, rate);
+		// the central difference of the pilot is 2 sin(w) times its cosine
+	quad_cos = 1.f / (2.f * DSP::UnitCircle<float>::sin(19000, rate));
 }
 
 void change_orate(int rate)
@@ -543,6 +613,12 @@ void change_orate(int rate)
 	cur_orate = rate;
 	deemp.cutoff(cur_knee, rate);
 	bias.cutoff(30, rate);
+	quad_deemp.cutoff(cur_knee, rate);
+	quad_bias.cutoff(30, rate);
+	blend_alpha = 1.f / (2.f * rate);
+	blend_fast = 1.f / (0.3f * rate);
+	blend_slow = 1.f / (3.f * rate);
+	blend_restart();
 }
 
 void change_region(int region)
@@ -560,6 +636,7 @@ void change_region(int region)
 		cur_knee = 15000;
 	}
 	deemp.cutoff(cur_knee, cur_orate);
+	quad_deemp.cutoff(cur_knee, cur_orate);
 }
 
 void change_type(int type)
@@ -575,12 +652,21 @@ void change_type(int type)
 			cur_cutoff = 25000;
 			mono = true;
 			break;
-		default:
-			// Stereo WFM
+		case 3:
+			// Stereo WFM, always stereo
 			cur_cutoff = 100000;
 			mono = false;
+			blend = false;
+			blend_gain = 1.f;
+			break;
+		default:
+			// Stereo WFM, blending to mono with noise
+			cur_cutoff = 100000;
+			mono = false;
+			blend = true;
 	}
 	iflp.lowpass(cur_cutoff, cur_irate);
+	blend_restart();
 }
 
 void toggle_rainbow()

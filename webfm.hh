@@ -60,6 +60,9 @@ __attribute__((visibility("default")))
 void change_type(int);
 
 __attribute__((visibility("default")))
+int blend_width();
+
+__attribute__((visibility("default")))
 int scope_length();
 
 __attribute__((visibility("default")))

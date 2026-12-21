@@ -20,6 +20,7 @@ var wasm, input, audio;
 var rtl, device;
 var connected = false;
 var session = 0;
+var width_count = 0;
 var current_freq = 106400000;
 	// the frequency the RF spectrum shows, moved in steps of its bins
 var spectrum_freq;
@@ -90,6 +91,10 @@ function feed(id) {
 				measure();
 			wasm.process_input();
 			send_audio();
+			if (++width_count >= 16) {
+				width_count = 0;
+				post("width", wasm.blend_width());
+			}
 		} catch (e) {
 			handle_error(e);
 		}

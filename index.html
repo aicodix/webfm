@@ -9,6 +9,7 @@
 #controls fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
 #gain-slider { width: 200px; }
 #gain-value { min-width: 4em; }
+#width { min-width: 6.5em; }
 .level { min-width: 3.5em; }
 #no-webusb { color: #c00000; }
 footer { margin-top: 2em; font-size: smaller; }
@@ -48,10 +49,12 @@ on a computer or an Android device.
 <fieldset>
 <legend>Audio</legend>
 <select id="type" autocomplete="off" onchange="change_type(this.value)">
-<option value="0" selected>Stereo WFM</option>
+<option value="0" selected title="blends towards mono as the noise rises">Stereo WFM, auto blend</option>
+<option value="3">Stereo WFM, always stereo</option>
 <option value="1">Mono WFM</option>
 <option value="2">Mono NFM</option>
 </select>
+<span id="width" title="how wide the stereo is now: the auto blend narrows it towards mono when the noise in L&minus;R gets too loud"></span>
 <select id="region" autocomplete="off" onchange="change_region(this.value)">
 <option value="1" selected>Europe and Asia</option>
 <option value="2">The Americas</option>
@@ -159,6 +162,9 @@ function on_message(e) {
 	case "gains":
 		init_gain(msg.value);
 		break;
+	case "width":
+		document.getElementById("width").textContent = msg.value < 0 ? "mono" : msg.value + "% stereo";
+		break;
 	case "agc":
 		show_agc(msg.value);
 		break;
@@ -167,6 +173,8 @@ function on_message(e) {
 		document.getElementById("device-toggle").textContent = connected ? "Disconnect" : "Connect";
 		document.getElementById("gain-slider").disabled = !connected;
 		document.getElementById("gain-auto").disabled = !connected;
+		if (!connected)
+			document.getElementById("width").textContent = "";
 		break;
 	}
 }
