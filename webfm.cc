@@ -14,6 +14,7 @@ Copyright 2019 Ahmet Inan <inan@aicodix.de>
 #include "biquad.hh"
 #include "normalize.hh"
 #include "calculus.hh"
+#include "window.hh"
 
 typedef DSP::Complex<float> cmplx;
 
@@ -205,6 +206,23 @@ static const int SPECTROGRAM_WIDTH = SPECTRUM_WIDTH;
 static const int SPECTROGRAM_HEIGHT = SPECTRUM_HEIGHT;
 Image<int, SPECTROGRAM_WIDTH, SPECTROGRAM_HEIGHT> spectrogram;
 
+// the demodulated multiplex from 0 to 100 kHz: audio, pilot, L-R and RDS
+static const int MPX_DECIMATE = 8;
+static const int MPX_BINS = 2048;
+static const int MPX_WIDTH = SPECTRUM_WIDTH;
+static const int MPX_HEIGHT = SPECTRUM_HEIGHT;
+Image<int, MPX_WIDTH, MPX_HEIGHT> multiplex;
+DSP::FastFourierTransform<MPX_BINS, cmplx, -1> mpx_fwd;
+cmplx mpx_input[MPX_BINS], mpx_output[MPX_BINS];
+float mpx_window[MPX_BINS], mpx_pwr[MPX_BINS / 2], mpx_max;
+int mpx_pos, mpx_count, mpx_shown;
+
+// goniometer: mono is vertical, left leans left, right leans right
+static const int STEREO_WIDTH = 256;
+static const int STEREO_HEIGHT = 256;
+Image<int, STEREO_WIDTH, STEREO_HEIGHT> stereo;
+float corr_lr, corr_ll, corr_rr;
+
 int rgba(float r, float g, float b, float a)
 {
 	r = min(max(r, 0.f), 1.f);
@@ -241,6 +259,9 @@ int rainbow(float v)
 
 void _start()
 {
+	DSP::Hann<float> hann;
+	for (int i = 0; i < MPX_BINS; ++i)
+		mpx_window[i] = hann(i, MPX_BINS);
 	for (int i = 0; i < BINS; ++i)
 		spectrogram.vline(i, rainbow((float)i/BINS));
 }
@@ -259,6 +280,71 @@ DSP::Biquad<float, float> notch, bandpass;
 DSP::Differentiator<float> diff;
 DSP::BiquadCascade<cmplx, float, 4> aalp;
 DSP::EMA<cmplx, float> deemp, bias;
+DSP::BiquadCascade<float, float, 4> mpxlp;
+
+float decibel(float power)
+{
+	// 10*l(2)/l(10)
+	return 3.010299956639812f * DSP::log2(power);
+}
+
+void plot_stereo(float l, float r)
+{
+	const float scale = 70.f;
+	int x = nearbyint(STEREO_WIDTH / 2 + scale * (r - l));
+	int y = nearbyint(STEREO_HEIGHT / 2 - scale * (l + r));
+	stereo.set(x, y, 0xff000000 | draw_color);
+	const float alpha = 1.f / 4800.f;
+	corr_lr = DSP::lerp(corr_lr, l * r, alpha);
+	corr_ll = DSP::lerp(corr_ll, l * l, alpha);
+	corr_rr = DSP::lerp(corr_rr, r * r, alpha);
+}
+
+void draw_multiplex()
+{
+		// show 0 to 100 kHz of the 0 to 150 kHz the decimated rate has
+	const int shown = MPX_BINS / 2 * 2 / 3;
+	float tmp_max = 1e-30f, dB_min = 0.f;
+	for (int k = 1; k < shown; ++k)
+		tmp_max = max(tmp_max, mpx_pwr[k]);
+	mpx_max = DSP::lerp(mpx_max, tmp_max, mpx_max < tmp_max ? 0.1f : 0.01f);
+	float dB_max = decibel(mpx_max);
+	dB_min = dB_max - 90.f;
+	if (show_phosphor) {
+		for (int i = 0; i < multiplex.length; ++i)
+			multiplex.pixels[i] = draw_color |
+				(((((unsigned)multiplex.pixels[i]>>24)*7)>>3)<<24);
+	} else {
+		multiplex.fill(draw_color);
+	}
+		// pilot, L-R carrier and RDS
+	for (int f = 19000; f <= 76000; f += 19000)
+		multiplex.vline(f * MPX_WIDTH / 100000, 0xff7f7f7f);
+	for (int x = 0, j0; x < MPX_WIDTH; ++x) {
+		int k = x * shown / MPX_WIDTH;
+		float dB = decibel(mpx_pwr[k] + 1e-30f);
+		float scale = (multiplex.height-1) / (dB_min-dB_max);
+		int j1 = min(max(int(nearbyint(scale * (dB-dB_max))), 0), multiplex.height-1);
+		if (x)
+			multiplex.vline(x-1, j0, x, j1, 0xff000000 | draw_color);
+		j0 = j1;
+	}
+}
+
+void draw_stereo()
+{
+	for (int y = STEREO_HEIGHT - 8; y < STEREO_HEIGHT; ++y)
+		for (int x = 0; x < STEREO_WIDTH; ++x)
+			stereo.set(x, y, draw_color);
+	float corr = corr_lr / (sqrt(corr_ll * corr_rr) + 1e-12f);
+	corr = min(max(corr, -1.f), 1.f);
+	int end = nearbyint(STEREO_WIDTH / 2 + (STEREO_WIDTH / 2 - 1) * corr);
+	for (int y = STEREO_HEIGHT - 6; y < STEREO_HEIGHT - 2; ++y) {
+		for (int x = min(end, STEREO_WIDTH / 2); x <= max(end, STEREO_WIDTH / 2); ++x)
+			stereo.set(x, y, 0xff000000 | draw_color);
+		stereo.set(STEREO_WIDTH / 2, y, 0xff7f7f7f);
+	}
+}
 
 void produce_output()
 {
@@ -267,6 +353,17 @@ void produce_output()
 		iq = iflp(iq);
 		iq = normalize(iq);
 		float phase = demod(iq);
+		float mpx = mpxlp(phase);
+		if (++mpx_count >= MPX_DECIMATE) {
+			mpx_count = 0;
+			mpx_input[mpx_pos] = cmplx(mpx_window[mpx_pos] * mpx, 0.f);
+			if (++mpx_pos >= MPX_BINS) {
+				mpx_pos = 0;
+				mpx_fwd(mpx_output, mpx_input);
+				for (int k = 0; k < MPX_BINS / 2; ++k)
+					mpx_pwr[k] = DSP::lerp(mpx_pwr[k], norm(mpx_output[k]), 0.2f);
+			}
+		}
 		float pilot = bandpass(phase);
 		float level = notch(phase);
 		float twice = pilot * diff(pilot);
@@ -279,6 +376,7 @@ void produce_output()
 			tmp = deemp(tmp);
 			tmp -= bias(tmp);
 			samples[cur_opos] = tmp;
+			plot_stereo(tmp.real(), tmp.imag());
 			cur_opos = min(cur_opos+1, SAMPLES-1);
 			cur_ipos -= cur_irate;
 		}
@@ -288,17 +386,20 @@ void produce_output()
 
 float dB_avg[BINS], avg_pwr[BINS], avg_max;
 
-float decibel(float power)
-{
-	// 10*l(2)/l(10)
-	return 3.010299956639812f * DSP::log2(power);
-}
-
 void process_input()
 {
 	for (int i = 0; i < INPUT; ++i)
 		input[i] = convert(buffer + 2 * i);
+	if (show_phosphor) {
+		for (int i = 0; i < stereo.length; ++i)
+			stereo.pixels[i] = draw_color |
+				(((((unsigned)stereo.pixels[i]>>24)*7)>>3)<<24);
+	} else {
+		stereo.fill(draw_color);
+	}
 	produce_output();
+	draw_stereo();
+	draw_multiplex();
 	if (show_phosphor) {
 		for (int i = 0; i < scope.length; ++i)
 			scope.pixels[i] = draw_color |
@@ -382,6 +483,7 @@ void change_irate(int rate)
 	notch.notch(19000, rate, 24);
 	bandpass.bandpass(19000, rate, 24);
 	aalp.lowpass(15000, rate);
+	mpxlp.lowpass(100000, rate);
 }
 
 void change_orate(int rate)
@@ -524,3 +626,42 @@ int *spectrogram_pointer()
 	return spectrogram.pixels;
 }
 
+int multiplex_length()
+{
+	return multiplex.length;
+}
+
+int multiplex_width()
+{
+	return multiplex.width;
+}
+
+int multiplex_height()
+{
+	return multiplex.height;
+}
+
+int *multiplex_pointer()
+{
+	return multiplex.pixels;
+}
+
+int stereo_length()
+{
+	return stereo.length;
+}
+
+int stereo_width()
+{
+	return stereo.width;
+}
+
+int stereo_height()
+{
+	return stereo.height;
+}
+
+int *stereo_pointer()
+{
+	return stereo.pixels;
+}

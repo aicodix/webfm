@@ -59,9 +59,11 @@ on a computer or an Android device.
 </fieldset>
 </div>
 <p id="output" onmousemove="mouseMove(event);" onmousedown="mouseDown(event);" onmouseup="mouseUp(event);">
-<canvas id="scope"></canvas><br />
-<canvas id="spectrum"></canvas><br />
-<canvas id="spectrogram"></canvas>
+<canvas id="scope" title="I/Q of the dongle"></canvas>
+<canvas id="stereo" title="left and right: mono is vertical, the bar below shows their correlation from -1 to +1"></canvas><br />
+<canvas id="spectrum" title="RF spectrum, drag to tune"></canvas><br />
+<canvas id="spectrogram"></canvas><br />
+<canvas id="multiplex" title="demodulated multiplex from 0 to 100 kHz, lines at 19, 38, 57 and 76 kHz: audio up to 15 kHz, pilot, L-R from 23 to 53 kHz and RDS"></canvas>
 </p>
 <footer>
 <p>
@@ -142,13 +144,17 @@ document.addEventListener("click", start_audio);
 const scope = document.getElementById("scope").transferControlToOffscreen();
 const spectrum = document.getElementById("spectrum").transferControlToOffscreen();
 const spectrogram = document.getElementById("spectrogram").transferControlToOffscreen();
+const stereo = document.getElementById("stereo").transferControlToOffscreen();
+const multiplex = document.getElementById("multiplex").transferControlToOffscreen();
 send("init", {
 	scope: scope,
 	spectrum: spectrum,
 	spectrogram: spectrogram,
+	stereo: stereo,
+	multiplex: multiplex,
 	port: channel.port1,
 	rate: context.sampleRate
-}, [scope, spectrum, spectrogram, channel.port1]);
+}, [scope, spectrum, spectrogram, stereo, multiplex, channel.port1]);
 send("type", Number(document.getElementById("type").value));
 send("region", Number(document.getElementById("region").value));
 

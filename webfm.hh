@@ -89,5 +89,29 @@ int spectrogram_height();
 __attribute__((visibility("default")))
 int *spectrogram_pointer();
 
+__attribute__((visibility("default")))
+int multiplex_length();
+
+__attribute__((visibility("default")))
+int multiplex_width();
+
+__attribute__((visibility("default")))
+int multiplex_height();
+
+__attribute__((visibility("default")))
+int * multiplex_pointer();
+
+__attribute__((visibility("default")))
+int stereo_length();
+
+__attribute__((visibility("default")))
+int stereo_width();
+
+__attribute__((visibility("default")))
+int stereo_height();
+
+__attribute__((visibility("default")))
+int * stereo_pointer();
+
 }
 

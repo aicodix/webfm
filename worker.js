@@ -55,7 +55,9 @@ function init(value) {
 	const draws = [
 		image(value.scope, wasm.scope_pointer(), wasm.scope_width(), wasm.scope_height()),
 		image(value.spectrum, wasm.spectrum_pointer(), wasm.spectrum_width(), wasm.spectrum_height()),
-		image(value.spectrogram, wasm.spectrogram_pointer(), wasm.spectrogram_width(), wasm.spectrogram_height())
+		image(value.spectrogram, wasm.spectrogram_pointer(), wasm.spectrogram_width(), wasm.spectrogram_height()),
+		image(value.stereo, wasm.stereo_pointer(), wasm.stereo_width(), wasm.stereo_height()),
+		image(value.multiplex, wasm.multiplex_pointer(), wasm.multiplex_width(), wasm.multiplex_height())
 	];
 	const frame = self.requestAnimationFrame ?
 		f => self.requestAnimationFrame(f) : f => setTimeout(f, 16);
