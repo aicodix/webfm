@@ -34,7 +34,7 @@ int cur_orate = 0;
 int cur_ipos = 0;
 int cur_opos = 0;
 int cur_knee = 15000;
-int cur_cutoff = 75000;
+int cur_cutoff = 100000;
 bool mono = false;
 
 template <typename TYPE, int WIDTH, int HEIGHT>
@@ -252,7 +252,7 @@ cmplx convert(unsigned char *inp)
 	return scale * cmplx(real - bias, imag - bias);
 }
 
-DSP::EMACascade<cmplx, float, 3> iflp;
+DSP::BiquadCascade<cmplx, float, 2> iflp;
 DSP::NormalizeIQ<cmplx> normalize;
 DSP::FMD5<cmplx> demod;
 DSP::Biquad<float, float> notch, bandpass;
@@ -370,7 +370,7 @@ int output_count()
 void change_irate(int rate)
 {
 	cur_irate = rate;
-	iflp.cutoff(cur_cutoff, rate);
+	iflp.lowpass(cur_cutoff, rate);
 	normalize.samples(rate / 10);
 	demod.bandwidth(150000.f / rate);
 	notch.notch(19000, rate, 24);
@@ -407,7 +407,7 @@ void change_type(int type)
 	switch (type) {
 		case 1:
 			// Mono WFM
-			cur_cutoff = 75000;
+			cur_cutoff = 100000;
 			mono = true;
 			break;
 		case 2:
@@ -417,10 +417,10 @@ void change_type(int type)
 			break;
 		default:
 			// Stereo WFM
-			cur_cutoff = 75000;
+			cur_cutoff = 100000;
 			mono = false;
 	}
-	iflp.cutoff(cur_cutoff, cur_irate);
+	iflp.lowpass(cur_cutoff, cur_irate);
 }
 
 void toggle_rainbow()
