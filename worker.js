@@ -22,7 +22,12 @@ var connected = false;
 var session = 0;
 var width_count = 0;
 const rds_log = [];
-const rds = RDS(state => post("rds", state), entry => rds_log.push(entry.event == "reset" ? { event: "reset", freq: current_freq } : entry));
+const rds = RDS(state => post("rds", state),
+	entry => rds_log.push(entry.event == "reset" ? { event: "reset", freq: current_freq } : entry),
+	(soft, first, second) => {
+		new Int8Array(wasm.memory.buffer, wasm.rds_block_pointer(), 26).set(soft);
+		return wasm.rds_decode(first, second);
+	});
 
 function flush_rds_log() {
 	if (rds_log.length)
@@ -104,9 +109,9 @@ function feed(id) {
 			}
 			const count = wasm.rds_count_bits();
 			if (count) {
-				const bits = new Uint8Array(wasm.memory.buffer, wasm.rds_pointer(), count);
-				for (let i = 0; i < count; ++i)
-					rds.bit(bits[i]);
+				const bits = new Int8Array(wasm.memory.buffer, wasm.rds_pointer(), count);
+				for (const soft of bits.slice())
+					rds.bit(soft);
 				wasm.rds_clear();
 				flush_rds_log();
 			}

@@ -1,0 +1,25 @@
+/*
+Quirks for building without the standard library: osd.hh of the code library includes this
+
+Copyright 2026 Ahmet Inan <inan@aicodix.de>
+*/
+
+#pragma once
+
+namespace std {
+
+template <typename T>
+class initializer_list
+{
+	const T *array;
+	size_t count;
+	// the compiler makes these for a braced list
+	constexpr initializer_list(const T *a, size_t n) : array(a), count(n) {}
+public:
+	constexpr initializer_list() : array(nullptr), count(0) {}
+	constexpr size_t size() const { return count; }
+	constexpr const T *begin() const { return array; }
+	constexpr const T *end() const { return array + count; }
+};
+
+}

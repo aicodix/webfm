@@ -1,10 +1,13 @@
 /*
-RDS decoder: block sync, error correction and groups, from the bits of the module
+RDS decoder: block sync and groups, from the soft bits of the module, which decodes every block
 
 Copyright 2026 Ahmet Inan <inan@aicodix.de>
 */
 
-function RDS(update, log) {
+// decode(soft, first, second): the 26 soft bits of a block and the offsets it could have, second -1 for none,
+// gives the data in the low 16 bits, then a bit for the second offset, 8 bits for the margin of the best
+// codeword over the next and 7 bits for the cost, the soft weight the best had to flip
+function RDS(update, log, decode) {
 
 	// the generator polynomial of the shortened cyclic code, x^10+x^8+x^7+x^5+x^4+x^3+1
 	const POLY = 0x5B9;
@@ -15,8 +18,13 @@ function RDS(update, log) {
 	const NEXT = [B, C, D, D, A];
 	// the position of each in a group
 	const POSITION = [0, 1, 2, 2, 3];
+	// by the margin of the best codeword over the next and its cost, 32 being about one clean bit:
+	// a block that costs more than COST, or has a margin below LOST, looks like noise or a slip,
+	// below USE it is too unsure to read, and from SURE on, at no more than SURE_COST,
+	// it is sure enough for the flags, lists and numbers
+	const COST = 32, LOST = 8, USE = 16, SURE = 96, SURE_COST = 16;
 
-	// the check word of 16 data bits, before adding the offset
+	// the check word of 16 data bits, before adding the offset, for finding the blocks before sync
 	function check(data) {
 		let reg = data << 10;
 		for (let bit = 25; bit >= 10; --bit)
@@ -28,19 +36,6 @@ function RDS(update, log) {
 	function syndrome(word) {
 		return (word & 0x3FF) ^ check(word >>> 10);
 	}
-
-	// error bursts of up to 5 bits by their syndrome, for the code corrects them
-	const BURSTS = new Map();
-	for (let length = 1; length <= 5; ++length)
-		for (let start = 0; start + length <= 26; ++start)
-			for (let inner = 0; inner < 1 << Math.max(length - 2, 0); ++inner) {
-				let pattern = 1 << start;
-				if (length > 1)
-					pattern |= (1 << (start + length - 1)) | (inner << (start + 1));
-				const s = syndrome(pattern);
-				if (!BURSTS.has(s))
-					BURSTS.set(s, pattern);
-			}
 
 	// the characters of RDS, as EN 50067 has them, ASCII where it agrees
 	const CHARS = (
@@ -56,10 +51,13 @@ function RDS(update, log) {
 	}
 
 	var word = 0, bits = 0;
+	// the soft bits of the last 26, oldest first once in order
+	const softs = new Int8Array(26), block_soft = new Int8Array(26);
+	var soft_pos = 0;
 	var synced = false, expected = A;
 	var history = [];
 	var group = [], valid = [];
-	// a character from a corrected block counts once it arrives the same way again
+	// a character from an unsure block counts once it arrives the same way again
 	var ps_maybe, rt_maybe;
 	var ps, ps_seen, rt, rt_ab, rt_seen;
 	var ptyn, ptyn_maybe, ptyn_ab, ptyn_seen;
@@ -119,7 +117,7 @@ function RDS(update, log) {
 		return (87.5 + code / 10).toFixed(1);
 	}
 
-	// the list only from clean blocks, for a corrected one might add a frequency that is not there
+	// the list only from sure blocks, for an unsure one might add a frequency that is not there
 	function alternatives(c, clean, notes) {
 		const one = c >> 8, two = c & 255, said = [];
 		for (const code of [one, two]) {
@@ -190,7 +188,7 @@ function RDS(update, log) {
 	function other_network(b, c, d, version, clean, notes) {
 		const pi = d;
 		notes.push("other network PI " + hex(pi));
-		// only clean groups count, for a corrected one might make up a network
+		// only sure groups count, for an unsure one might make up a network
 		if (!clean)
 			return;
 		if (!eon.has(pi))
@@ -235,17 +233,16 @@ function RDS(update, log) {
 		return OFFSETS.indexOf(s);
 	}
 
-	// the share of good blocks over the last 50
-	function count(good) {
-		history.push(good);
+	// the last 50 blocks: the share fit to read, and how many looked like noise
+	function count(readable, lost) {
+		history.push(lost ? 0 : readable ? 2 : 1);
 		if (history.length > 50)
 			history.shift();
-		const ok = history.filter(x => x).length;
-		state.ok = Math.round(100 * ok / history.length);
-		return history.length - ok;
+		state.ok = Math.round(100 * history.filter(x => x == 2).length / history.length);
+		return history.filter(x => x == 0).length;
 	}
 
-	// a character at pos of text, from a block that was clean, or corrected
+	// a character at pos of text, from sure blocks, or unsure ones
 	function put(text, maybe, pos, code, clean) {
 		const c = code == 0x0D ? "\r" : char(code);
 		if (clean || maybe[pos] === c)
@@ -253,7 +250,7 @@ function RDS(update, log) {
 		maybe[pos] = c;
 	}
 
-	// valid: 0 for a block not received, 1 for a corrected one, 2 for a clean one
+	// valid: 0 for a block not received, 1 for one fit to read, 2 for a sure one
 	function parse() {
 		const entry = { blocks: group.slice(), valid: valid.slice(), name: "", notes: [] };
 		if (!valid[1]) {
@@ -267,14 +264,15 @@ function RDS(update, log) {
 		const name = type + (version ? "B" : "A");
 		entry.name = name;
 		const clean = valid[1] == 2;
-			// the flags of block B only from a clean one, for they come with every group
+			// block B says what the group is and where its parts go, so a sure one for the flags,
+			// and for anything to count at once
 		if (clean) {
 			state.tp = !!(b & 0x400);
 			state.pty = (b >> 5) & 31;
 		}
 		if (valid[0] == 2)
 			state.pi = group[0];
-		else if (version && valid[2] == 2)
+		else if (clean && version && valid[2] == 2)
 			state.pi = group[2];
 		const app = oda.get(2 * type + version);
 		if (type == 0 && valid[3]) {
@@ -283,8 +281,8 @@ function RDS(update, log) {
 				state.ta = !!(b & 0x10);
 				state.ms = (b & 8) ? "music" : "speech";
 			}
-			put(ps, ps_maybe, 2 * addr, group[3] >> 8, valid[3] == 2);
-			put(ps, ps_maybe, 2 * addr + 1, group[3] & 255, valid[3] == 2);
+			put(ps, ps_maybe, 2 * addr, group[3] >> 8, clean && valid[3] == 2);
+			put(ps, ps_maybe, 2 * addr + 1, group[3] & 255, clean && valid[3] == 2);
 			ps_seen |= 1 << addr;
 				// the name once all four parts arrived
 			if (ps_seen == 15)
@@ -298,15 +296,15 @@ function RDS(update, log) {
 			if (addr == 3 && clean)
 				state.stereo = !!(b & 4);
 			if (!version && valid[2])
-				alternatives(group[2], valid[2] == 2, notes);
+				alternatives(group[2], clean && valid[2] == 2, notes);
 		} else if (type == 1 && !version && valid[2]) {
 			const variant = (group[2] >> 12) & 7;
 			if (variant == 0) {
-				if (valid[2] == 2)
+				if (clean && valid[2] == 2)
 					state.ecc = group[2] & 255;
 				notes.push("country code " + (group[2] & 255).toString(16).toUpperCase().padStart(2, "0"));
 			} else if (variant == 3) {
-				if (valid[2] == 2)
+				if (clean && valid[2] == 2)
 					state.lang = group[2] & 0xFFF;
 				notes.push("language " + (group[2] & 0xFFF).toString(16).toUpperCase());
 			} else {
@@ -317,7 +315,7 @@ function RDS(update, log) {
 					String(group[3] & 63).padStart(2, "0"));
 		} else if (type == 2) {
 			const ab = (b >> 4) & 1, addr = b & 15;
-			if (ab != rt_ab) {
+			if (ab != rt_ab && clean) {
 					// the A/B flag changes with a new text
 				rt.fill(" ");
 				rt_maybe.fill(null);
@@ -325,15 +323,15 @@ function RDS(update, log) {
 				rt_ab = ab;
 			}
 			if (!version && valid[2] && valid[3]) {
-				put(rt, rt_maybe, 4 * addr, group[2] >> 8, valid[2] == 2);
-				put(rt, rt_maybe, 4 * addr + 1, group[2] & 255, valid[2] == 2);
-				put(rt, rt_maybe, 4 * addr + 2, group[3] >> 8, valid[3] == 2);
-				put(rt, rt_maybe, 4 * addr + 3, group[3] & 255, valid[3] == 2);
+				put(rt, rt_maybe, 4 * addr, group[2] >> 8, clean && valid[2] == 2);
+				put(rt, rt_maybe, 4 * addr + 1, group[2] & 255, clean && valid[2] == 2);
+				put(rt, rt_maybe, 4 * addr + 2, group[3] >> 8, clean && valid[3] == 2);
+				put(rt, rt_maybe, 4 * addr + 3, group[3] & 255, clean && valid[3] == 2);
 				rt_seen |= 1 << addr;
 				notes.push("text " + 4 * addr + " " + quote([group[2] >> 8, group[2] & 255, group[3] >> 8, group[3] & 255]));
 			} else if (version && valid[3]) {
-				put(rt, rt_maybe, 2 * addr, group[3] >> 8, valid[3] == 2);
-				put(rt, rt_maybe, 2 * addr + 1, group[3] & 255, valid[3] == 2);
+				put(rt, rt_maybe, 2 * addr, group[3] >> 8, clean && valid[3] == 2);
+				put(rt, rt_maybe, 2 * addr + 1, group[3] & 255, clean && valid[3] == 2);
 				rt_seen |= 1 << addr;
 				notes.push("text " + 2 * addr + " " + quote([group[3] >> 8, group[3] & 255]));
 			}
@@ -352,12 +350,12 @@ function RDS(update, log) {
 			const target_name = (target >> 1) + (target & 1 ? "B" : "A");
 			const aid = group[3];
 			const what = APPS.get(aid) || "application " + hex(aid);
-			if (valid[1] == 2 && valid[3] == 2 && target) {
+			if (clean && valid[3] == 2 && target) {
 				oda.set(target, aid);
 				state.apps = [...new Set([...oda.values()].map(a => APPS.get(a) || "AID " + hex(a)))];
 			}
 			notes.push(what + (target ? " in group " + target_name : " in 3A only") + ", message " + hex(group[2]));
-		} else if (type == 4 && !version && valid[1] == 2 && valid[2] == 2 && valid[3] == 2) {
+		} else if (type == 4 && !version && clean && valid[2] == 2 && valid[3] == 2) {
 			const mjd = ((b & 3) << 15) | (group[2] >> 1);
 			const hour = ((group[2] & 1) << 4) | (group[3] >> 12);
 			const minute = (group[3] >> 6) & 63;
@@ -369,25 +367,25 @@ function RDS(update, log) {
 			}
 		} else if (type == 10 && !version && valid[2] && valid[3]) {
 			const ab = (b >> 4) & 1, addr = b & 1;
-			if (ab != ptyn_ab) {
+			if (ab != ptyn_ab && clean) {
 				ptyn.fill(" ");
 				ptyn_maybe.fill(null);
 				ptyn_seen = 0;
 				ptyn_ab = ab;
 			}
 			const codes = [group[2] >> 8, group[2] & 255, group[3] >> 8, group[3] & 255];
-			codes.forEach((code, i) => put(ptyn, ptyn_maybe, 4 * addr + i, code, valid[i < 2 ? 2 : 3] == 2));
+			codes.forEach((code, i) => put(ptyn, ptyn_maybe, 4 * addr + i, code, clean && valid[i < 2 ? 2 : 3] == 2));
 			ptyn_seen |= 1 << addr;
 			if (ptyn_seen == 3)
 				state.ptyn = ptyn.join("").trim();
 			notes.push("programme type name " + addr + " " + quote(codes));
 		} else if (type == 14 && valid[3]) {
-			other_network(b, group[2], group[3], version, valid[1] == 2 && valid[2] == 2 && valid[3] == 2, notes);
+			other_network(b, group[2], group[3], version, clean && valid[2] == 2 && valid[3] == 2, notes);
 		} else if (type == 15 && !version && !app && valid[2] && valid[3]) {
-				// the long name, 32 bytes of UTF-8, only from clean blocks
+				// the long name, 32 bytes of UTF-8, only from sure blocks
 			const addr = b & 7;
 			const bytes = [group[2] >> 8, group[2] & 255, group[3] >> 8, group[3] & 255];
-			if (valid[2] == 2 && valid[3] == 2) {
+			if (clean && valid[2] == 2 && valid[3] == 2) {
 				lps.set(bytes, 4 * addr);
 				lps_seen |= 1 << addr;
 				let end = lps.indexOf(0x0D);
@@ -401,7 +399,7 @@ function RDS(update, log) {
 		if (app) {
 			notes.push(APPS.get(app) || "application " + hex(app));
 			if (app == 0x4BD7 && valid[2] && valid[3])
-				radiotext_plus(b, group[2], group[3], valid[1] == 2 && valid[2] == 2 && valid[3] == 2, notes);
+				radiotext_plus(b, group[2], group[3], clean && valid[2] == 2 && valid[3] == 2, notes);
 		} else if (GROUPS.has(name)) {
 			notes.push(GROUPS.get(name));
 		}
@@ -420,7 +418,17 @@ function RDS(update, log) {
 		}
 	}
 
-	function bit(b) {
+	function decode_block(first, second) {
+		for (let i = 0; i < 26; ++i)
+			block_soft[i] = softs[(soft_pos + i) % 26];
+		return decode(block_soft, first, second);
+	}
+
+	// soft: positive for a zero, negative for a one
+	function bit(soft) {
+		const b = soft < 0 ? 1 : 0;
+		softs[soft_pos] = soft;
+		soft_pos = (soft_pos + 1) % 26;
 		word = ((word << 1) | b) & 0x3FFFFFF;
 		++bits;
 		if (!synced) {
@@ -435,7 +443,8 @@ function RDS(update, log) {
 				if (log)
 					log({ event: "synced" });
 				valid.fill(0);
-				block(type, word >>> 10, true);
+				const result = decode_block(OFFSETS[type], -1);
+				block(type, word >>> 10, ((result >>> 17) & 255) >= SURE && result >>> 25 <= SURE_COST);
 				expected = NEXT[type];
 				bits = 0;
 				changed();
@@ -448,23 +457,14 @@ function RDS(update, log) {
 		if (bits < 26)
 			return;
 		bits = 0;
-		let type = block_type(word);
-		let data = word >>> 10;
-		const fits = type == expected || (expected == C && type == CP);
-		const clean = fits;
-		if (!fits) {
-				// try to correct a burst, for the block we expect
-			type = -1;
-			for (const want of expected == C ? [C, CP] : [expected]) {
-				const pattern = BURSTS.get(syndrome(word) ^ OFFSETS[want]);
-				if (pattern !== undefined) {
-					data = (word ^ pattern) >>> 10;
-					type = want;
-					break;
-				}
-			}
-		}
-		const bad = count(type >= 0);
+			// every block through the ordered statistics in the module, for the block we expect
+		const result = decode_block(OFFSETS[expected], expected == C ? OFFSETS[CP] : -1);
+		const margin = (result >>> 17) & 255, cost = result >>> 25;
+		const data = result & 0xFFFF;
+		const lost = cost > COST || margin < LOST;
+		const type = lost || margin < USE ? -1 : result & 0x10000 ? CP : expected;
+		const clean = margin >= SURE && cost <= SURE_COST;
+		const bad = count(type >= 0, lost);
 		if (type >= 0)
 			block(type, data, clean);
 		else if (POSITION[expected] == 3) {

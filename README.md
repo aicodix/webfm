@@ -9,18 +9,21 @@ Try it here: <https://aicodix.github.io/webfm/>
 
 ## Build
 
-Needs Clang and LLD with the WebAssembly target, and the
-[aicodix DSP library](https://github.com/aicodix/dsp) in `~/dsp`:
+Needs Clang and LLD with the WebAssembly target, the
+[aicodix DSP library](https://github.com/aicodix/dsp) in `~/dsp` and the
+[aicodix code library](https://github.com/aicodix/code) in `~/code`,
+for the ordered statistics decoder of RDS:
 
 ```
 git clone https://github.com/aicodix/dsp.git ~/dsp
+git clone https://github.com/aicodix/code.git ~/code
 make
 ```
 
-Use `make DSP=/path/to/dsp` if the library is somewhere else.
+Use `make DSP=/path/to/dsp CODE=/path/to/code` if the libraries are somewhere else.
 
-The module is built with `-nostdlib`, so [quirks.hh](quirks.hh) provides the
-few math functions the DSP code needs. [webfm.hh](webfm.hh) shows how functions
+The module is built with `-nostdlib`, so [quirks.hh](quirks.hh) and
+[quirks/](quirks/) provide the few functions and headers the libraries need. [webfm.hh](webfm.hh) shows how functions
 are exported to JavaScript. To read the generated code, build
 [WABT](https://github.com/WebAssembly/wabt) and run:
 
@@ -46,7 +49,8 @@ make check                  # checks version.js against version.mjs
 - `audio.js`: an audio worklet that plays the samples and follows the clock
   drift between the dongle and the sound card
 - `e4000.js`, `r820t.js`, `rtl2832u.js`: tuner and USB drivers
-- `rds.js`: block sync, error correction and the groups of RDS
+- `rds.js`: block sync and the groups of RDS, with the module decoding every
+  block from its soft bits
 - `version.js`, `blake2s.js`: the fingerprint shown in the footer
 
 They only talk through messages, so no `SharedArrayBuffer` and no special

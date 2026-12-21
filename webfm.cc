@@ -16,6 +16,7 @@ Copyright 2019 Ahmet Inan <inan@aicodix.de>
 #include "calculus.hh"
 #include "window.hh"
 #include "movext.hh"
+#include "osd.hh"
 
 typedef DSP::Complex<float> cmplx;
 
@@ -430,7 +431,8 @@ cmplx stereo_blend(cmplx lr, float quad)
 // biphase symbols, with early-late timing, gives the bits for the worker.
 static const int RDS_BITS = 256;
 static const int RDS_RATE = 18750;
-unsigned char rds_bits[RDS_BITS];
+// soft bits: positive for a zero, negative for a one, 32 for a typical clean bit
+signed char rds_bits[RDS_BITS];
 int rds_count;
 cmplx rds_osc(1.f, 0.f), rds_step, rds_acc, rds_carrier(1.f, 0.f);
 int rds_decim = 128, rds_pos, rds_renorm;
@@ -444,7 +446,10 @@ float rds_hist[32];
 long long rds_n;
 double rds_next;
 float rds_spb;
-bool rds_last;
+float rds_last;
+// the mean magnitude over the last 64 bits, for the scale of the soft bits
+float rds_mags[64], rds_level;
+int rds_mag_pos;
 // the Costas loop, about 50 Hz wide, and the timing loop
 static constexpr float RDS_ALPHA = 0.03f, RDS_BETA = 0.0003f, RDS_TIMING = 0.5f;
 static const int RDS_EARLY = 2;
@@ -480,10 +485,20 @@ void rds_sample(cmplx x)
 		float late = abs(rds_at(rds_next + RDS_EARLY));
 		float e = (late - early) / (late + early + 1e-20f);
 		rds_next += rds_spb + RDS_TIMING * e;
-		bool bit = y > 0.f;
+		// differential: the product with the symbol before, a one where the sign flips
+		float soft = y * rds_last;
+		rds_level += abs(soft) - rds_mags[rds_mag_pos];
+		rds_mags[rds_mag_pos] = abs(soft);
+		rds_mag_pos = (rds_mag_pos + 1) & 63;
+		// the sum afresh now and then, so rounding does not pile up
+		if (!rds_mag_pos) {
+			rds_level = 0.f;
+			for (float m: rds_mags)
+				rds_level += m;
+		}
 		if (rds_count < RDS_BITS)
-			rds_bits[rds_count++] = bit != rds_last;
-		rds_last = bit;
+			rds_bits[rds_count++] = max(-127.f, min(127.f, nearbyint(64.f * 32.f * soft / (rds_level + 1e-20f))));
+		rds_last = y;
 	}
 	++rds_n;
 }
@@ -668,7 +683,7 @@ int rds_count_bits()
 	return rds_count;
 }
 
-unsigned char *rds_pointer()
+signed char *rds_pointer()
 {
 	return rds_bits;
 }
@@ -676,6 +691,83 @@ unsigned char *rds_pointer()
 void rds_clear()
 {
 	rds_count = 0;
+}
+
+// Every block, decoded with ordered statistics from its soft bits: the best two
+// codewords for each offset it could have, how far the best beats the next, and
+// how much soft weight the best had to flip, 32 being about one clean bit.
+// A block that slipped by a bit is a random word, which costs more to fit.
+CODE::OrderedStatisticsListDecoder<26, 16, 2, 2> rds_osd;
+int8_t rds_genmat[26 * 16];
+signed char rds_block[26];
+bool rds_genmat_done;
+
+int rds_check(int data)
+{
+	int reg = data << 10;
+	for (int bit = 25; bit >= 10; --bit)
+		if (reg & (1 << bit))
+			reg ^= 0x5B9 << (bit - 10);
+	return reg & 0x3FF;
+}
+
+signed char *rds_block_pointer()
+{
+	return rds_block;
+}
+
+// the best two for an offset: their data and how well they fit the soft bits, and all there is to fit
+int rds_try(int offset, int *data, int *fit)
+{
+	int8_t soft[26];
+	int total = 0;
+	for (int i = 0; i < 26; ++i) {
+		soft[i] = i >= 16 && (offset >> (25 - i)) & 1 ? -rds_block[i] : rds_block[i];
+		total += abs(soft[i]);
+	}
+	int rank[2];
+	uint8_t hard[8];
+	rds_osd(rank, hard, soft, rds_genmat);
+	for (int l = 0; l < 2; ++l) {
+		data[l] = 0;
+		fit[l] = 0;
+		for (int i = 0; i < 26; ++i) {
+			int b = (hard[4 * l + i / 8] >> (7 - i % 8)) & 1;
+			if (i < 16)
+				data[l] = data[l] << 1 | b;
+			fit[l] += b ? -soft[i] : soft[i];
+		}
+	}
+	return total;
+}
+
+// the data of the block in the low 16 bits, then a bit for the second offset,
+// 8 bits for the margin and 7 bits for the cost, both as far as they fit
+int rds_decode(int first, int second)
+{
+	if (!rds_genmat_done) {
+		for (int j = 0; j < 16; ++j) {
+			int word = (1 << (25 - j)) | rds_check(1 << (15 - j));
+			for (int i = 0; i < 26; ++i)
+				rds_genmat[26 * j + i] = (word >> (25 - i)) & 1;
+		}
+		rds_genmat_done = true;
+	}
+	int data[4], fit[4] = { 0, 0, -10000, -10000 }, total[2] = { 0, 0 };
+	total[0] = rds_try(first, data, fit);
+	if (second >= 0)
+		total[1] = rds_try(second, data + 2, fit + 2);
+	int best = 0;
+	for (int i = 1; i < 4; ++i)
+		if (fit[i] > fit[best])
+			best = i;
+	int next = -10000;
+	for (int i = 0; i < 4; ++i)
+		if (i != best && fit[i] > next)
+			next = fit[i];
+	int margin = min(fit[best] - next, 255);
+	int cost = min((total[best / 2] - fit[best]) / 2, 127);
+	return data[best] | (best >= 2 ? 65536 : 0) | margin << 17 | cost << 25;
 }
 
 void consumed_output(int len)

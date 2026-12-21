@@ -66,10 +66,16 @@ __attribute__((visibility("default")))
 int rds_count_bits();
 
 __attribute__((visibility("default")))
-unsigned char *rds_pointer();
+signed char *rds_pointer();
 
 __attribute__((visibility("default")))
 void rds_clear();
+
+__attribute__((visibility("default")))
+signed char *rds_block_pointer();
+
+__attribute__((visibility("default")))
+int rds_decode(int, int);
 
 __attribute__((visibility("default")))
 int scope_length();
