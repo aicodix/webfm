@@ -39,6 +39,12 @@ __attribute__((visibility("default")))
 void shift_spectrum(int, int);
 
 __attribute__((visibility("default")))
+void change_rf_top(int);
+
+__attribute__((visibility("default")))
+void change_mpx_top(int);
+
+__attribute__((visibility("default")))
 int output_length();
 
 __attribute__((visibility("default")))

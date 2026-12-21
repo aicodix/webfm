@@ -9,6 +9,7 @@
 #controls fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
 #gain-slider { width: 200px; }
 #gain-value { min-width: 4em; }
+.level { min-width: 3.5em; }
 #no-webusb { color: #c00000; }
 footer { margin-top: 2em; font-size: smaller; }
 #output figure { display: inline-block; margin: 0 8px 8px 0; vertical-align: top; }
@@ -58,6 +59,15 @@ on a computer or an Android device.
 </select>
 </fieldset>
 <fieldset>
+<legend>Spectrums</legend>
+<label title="the top of the RF spectrum and waterfall, in dB of a full scale tone at the ADC, 80 dB shown below it">RF top
+<input type="range" id="rf-top" autocomplete="off" min="-60" max="0" step="1" value="0" oninput="change_rf_top(this.value)"></label>
+<span id="rf-top-value" class="level"></span>
+<label title="the top of the multiplex spectrum, in dB of a tone at full deviation, 75 kHz, 100 dB shown below it">multiplex top
+<input type="range" id="mpx-top" autocomplete="off" min="-60" max="0" step="1" value="0" oninput="change_mpx_top(this.value)"></label>
+<span id="mpx-top-value" class="level"></span>
+</fieldset>
+<fieldset>
 <legend>Display</legend>
 <button id="rainbow-toggle" onclick="toggle_rainbow();">toggle rainbow</button>
 <button id="background-toggle" onclick="toggle_background();">toggle background</button>
@@ -77,7 +87,7 @@ on a computer or an Android device.
 <figure>
 <canvas id="spectrum"></canvas>
 <div class="axis" id="rf-axis"></div>
-<figcaption><b>RF spectrum</b>: 2.4 MHz around the tuned frequency, drag it to tune</figcaption>
+<figcaption><b>RF spectrum</b>: 2.4 MHz around the tuned frequency, drag it to tune. 80 dB below the RF top, 0 dB is a full scale tone</figcaption>
 </figure>
 <figure>
 <canvas id="spectrogram"></canvas>
@@ -87,7 +97,7 @@ on a computer or an Android device.
 <canvas id="multiplex"></canvas>
 <div class="axis" id="mpx-axis"></div>
 <figcaption><b>Multiplex</b>: the demodulated signal from 0 to 100 kHz, with the audio (L+R) up to 15 kHz,
-the pilot at 19 kHz, L&minus;R around 38 kHz and RDS at 57 kHz</figcaption>
+the pilot at 19 kHz, L&minus;R around 38 kHz and RDS at 57 kHz. 100 dB below the multiplex top, 0 dB is a tone at full deviation</figcaption>
 </figure>
 </div>
 <footer>
@@ -221,6 +231,19 @@ function change_type(v) {
 function change_region(v) {
 	send("region", Number(v));
 }
+
+function change_rf_top(v) {
+	document.getElementById("rf-top-value").textContent = v + " dB";
+	send("rf_top", Number(v));
+}
+
+function change_mpx_top(v) {
+	document.getElementById("mpx-top-value").textContent = v + " dB";
+	send("mpx_top", Number(v));
+}
+
+change_rf_top(document.getElementById("rf-top").value);
+change_mpx_top(document.getElementById("mpx-top").value);
 
 function toggle_rainbow() {
 	send("rainbow");

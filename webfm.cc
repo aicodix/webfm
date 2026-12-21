@@ -214,7 +214,14 @@ static const int MPX_HEIGHT = SPECTRUM_HEIGHT;
 Image<int, MPX_WIDTH, MPX_HEIGHT> multiplex;
 DSP::FastFourierTransform<MPX_BINS, cmplx, -1> mpx_fwd;
 cmplx mpx_input[MPX_BINS], mpx_output[MPX_BINS];
-float mpx_window[MPX_BINS], mpx_pwr[MPX_BINS / 2], mpx_max;
+float mpx_window[MPX_BINS], mpx_pwr[MPX_BINS / 2];
+// with the Hann window, a sine of amplitude one gives a bin of MPX_BINS / 4
+const float mpx_scale = 1.f / ((MPX_BINS / 4.f) * (MPX_BINS / 4.f));
+
+// fixed scales, the top set by a slider: the RF spectrum in dB of a full
+// scale tone at the ADC, the multiplex in dB of a tone at full deviation
+static const int RF_SPAN = 80, MPX_SPAN = 100;
+int rf_top = 0, mpx_top = 0;
 int mpx_pos, mpx_count, mpx_shown;
 
 // goniometer: mono is vertical, left leans left, right leans right
@@ -327,12 +334,7 @@ void draw_multiplex()
 {
 		// show 0 to 100 kHz of the 0 to 150 kHz the decimated rate has
 	const int shown = MPX_BINS / 2 * 2 / 3;
-	float tmp_max = 1e-30f, dB_min = 0.f;
-	for (int k = 1; k < shown; ++k)
-		tmp_max = max(tmp_max, mpx_pwr[k]);
-	mpx_max = DSP::lerp(mpx_max, tmp_max, mpx_max < tmp_max ? 0.1f : 0.01f);
-	float dB_max = decibel(mpx_max);
-	dB_min = dB_max - 90.f;
+	float dB_max = mpx_top, dB_min = mpx_top - MPX_SPAN;
 	multiplex.fill(draw_color);
 		// pilot, L-R carrier and RDS
 	for (int f = 19000; f <= 76000; f += 19000)
@@ -378,7 +380,7 @@ void produce_output()
 				mpx_pos = 0;
 				mpx_fwd(mpx_output, mpx_input);
 				for (int k = 0; k < MPX_BINS / 2; ++k)
-					mpx_pwr[k] = DSP::lerp(mpx_pwr[k], norm(mpx_output[k]), 0.2f);
+					mpx_pwr[k] = DSP::lerp(mpx_pwr[k], mpx_scale * norm(mpx_output[k]), 0.2f);
 			}
 		}
 		float pilot = bandpass(phase);
@@ -401,7 +403,7 @@ void produce_output()
 	}
 }
 
-float dB_avg[BINS], avg_pwr[BINS], avg_max;
+float dB_avg[BINS], avg_pwr[BINS];
 
 
 void process_input()
@@ -418,16 +420,13 @@ void process_input()
 		int real(buffer[2*i+0]), imag(buffer[2*i+1]);
 		scope.pixels[scope.width*imag+real] = 0xff000000 | draw_color;
 	}
-	float tmp_max = avg_max;
 	bool fresh = rf_skip <= 0;
 	if (fresh) {
-		tmp_max = -1.f;
 		for (int k = 0; k < INPUT; k += BINS) {
 			fwd(output, input + k);
 			for (int i = 0; i < BINS; ++i) {
 				float scale = 1.f / BINS;
 				float pwr = norm(scale * output[i]);
-				tmp_max = max(tmp_max, pwr);
 				avg_pwr[i] = DSP::lerp(avg_pwr[i], pwr, 0.1f);
 			}
 		}
@@ -445,12 +444,7 @@ void process_input()
 		dB_low[b] = hold.minimum();
 		dB_high[b] = hold.maximum();
 	}
-	float tmp_min = dB_low[0];
-	for (int i = 1; i < BINS; ++i)
-		tmp_min = min(tmp_min, dB_low[i]);
-	float dB_min = max(tmp_min, -120.f);
-	avg_max = DSP::lerp(avg_max, tmp_max, avg_max < tmp_max ? 0.1f : 0.001f);
-	float dB_max = decibel(avg_max);
+	float dB_max = rf_top, dB_min = rf_top - RF_SPAN;
 	spectrum.vline(BINS/2, 0xff7f7f7f);
 		// min and max dimmed, the current spectrum on top
 	curve(spectrum, dB_low, dB_min, dB_max, 0x80000000 | draw_color);
@@ -495,6 +489,16 @@ void shift_spectrum(int bins, int skip)
 		hold = Hold();
 		hold(decibel(avg_pwr[(b + BINS/2) % BINS]));
 	}
+}
+
+void change_rf_top(int dB)
+{
+	rf_top = dB;
+}
+
+void change_mpx_top(int dB)
+{
+	mpx_top = dB;
 }
 
 void consumed_output(int len)
