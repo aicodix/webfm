@@ -238,9 +238,13 @@ float corr_lr, corr_ll, corr_rr;
 static const int HOLD = 128;
 typedef DSP::MovMinMax<float, HOLD> Hold;
 Hold rf_hold[BINS], mpx_hold[MPX_WIDTH];
-// the holds of the RF spectrum are a ring, so tuning only moves the offset,
-// and the blocks still in flight after tuning are skipped
-int rf_offset, rf_skip;
+// After tuning, the blocks still in flight are skipped, but the tuner can
+// take longer to settle, more so after a big step, and one block of the old
+// spectrum would stay in the max for all of HOLD. So the holds start over
+// and wait for HOLD_SETTLE more blocks, about half a second, before they
+// show again: while moving, only the current spectrum.
+static const int HOLD_SETTLE = 40;
+int rf_skip, hold_wait;
 float dB_low[BINS], dB_high[BINS], mpx_dB[MPX_WIDTH], mpx_low[MPX_WIDTH], mpx_high[MPX_WIDTH];
 
 // a line through the dB values from dB_max at the top to dB_min at the bottom
@@ -357,12 +361,16 @@ void draw_multiplex()
 		multiplex.vline(f * MPX_WIDTH / 100000, 0xff7f7f7f);
 	for (int x = 0; x < MPX_WIDTH; ++x) {
 		mpx_dB[x] = decibel(mpx_pwr[x * shown / MPX_WIDTH] + 1e-30f);
-		mpx_hold[x](mpx_dB[x]);
-		mpx_low[x] = mpx_hold[x].minimum();
-		mpx_high[x] = mpx_hold[x].maximum();
+		if (hold_wait <= 0) {
+			mpx_hold[x](mpx_dB[x]);
+			mpx_low[x] = mpx_hold[x].minimum();
+			mpx_high[x] = mpx_hold[x].maximum();
+		}
 	}
-	curve(multiplex, mpx_low, dB_min, dB_max, 0x80000000 | draw_color);
-	curve(multiplex, mpx_high, dB_min, dB_max, 0x80000000 | draw_color);
+	if (hold_wait <= 0) {
+		curve(multiplex, mpx_low, dB_min, dB_max, 0x80000000 | draw_color);
+		curve(multiplex, mpx_high, dB_min, dB_max, 0x80000000 | draw_color);
+	}
 	curve(multiplex, mpx_dB, dB_min, dB_max, 0xff000000 | draw_color);
 }
 
@@ -605,19 +613,23 @@ void process_input()
 		dB_avg[i+BINS/2] = power_dB(avg_pwr[i]);
 	for (int i = (BINS+1)/2; i < BINS; ++i)
 		dB_avg[i-(BINS+1)/2] = power_dB(avg_pwr[i]);
-	for (int b = 0; b < BINS; ++b) {
-		Hold &hold = rf_hold[(b + rf_offset) & (BINS - 1)];
+	bool settled = hold_wait <= 0;
+	for (int b = 0; b < BINS && settled; ++b) {
 		bool data = dB_avg[b] > NO_DATA;
 		if (fresh && data)
-			hold(dB_avg[b]);
-		dB_low[b] = data ? hold.minimum() : NO_DATA;
-		dB_high[b] = data ? hold.maximum() : NO_DATA;
+			rf_hold[b](dB_avg[b]);
+		dB_low[b] = data ? rf_hold[b].minimum() : NO_DATA;
+		dB_high[b] = data ? rf_hold[b].maximum() : NO_DATA;
 	}
+	if (hold_wait > 0)
+		--hold_wait;
 	float dB_max = rf_top, dB_min = rf_top - RF_SPAN;
 	spectrum.vline(BINS/2, 0xff7f7f7f);
 		// min and max dimmed, the current spectrum on top
-	curve(spectrum, dB_low, dB_min, dB_max, 0x80000000 | draw_color);
-	curve(spectrum, dB_high, dB_min, dB_max, 0x80000000 | draw_color);
+	if (settled) {
+		curve(spectrum, dB_low, dB_min, dB_max, 0x80000000 | draw_color);
+		curve(spectrum, dB_high, dB_min, dB_max, 0x80000000 | draw_color);
+	}
 	curve(spectrum, dB_avg, dB_min, dB_max, 0xff000000 | draw_color);
 	for (int j = spectrogram.height-1; j; --j)
 		for (int i = 0; i < spectrogram.width; ++i)
@@ -635,11 +647,16 @@ void process_input()
 	}
 }
 
-// after tuning by bins of the RF spectrum, move its average and holds along,
-// and skip the next blocks, as they still hold samples of the old frequency
+// after tuning by bins of the RF spectrum, move its average along, start the holds
+// over, and skip the next blocks, as they still hold samples of the old frequency
 void shift_spectrum(int bins, int skip)
 {
 	rf_skip = skip;
+	hold_wait = skip + HOLD_SETTLE;
+	for (Hold &hold: rf_hold)
+		hold = Hold();
+	for (Hold &hold: mpx_hold)
+		hold = Hold();
 		// tuned, maybe to another station
 	blend_restart();
 	if (!bins)
@@ -653,12 +670,6 @@ void shift_spectrum(int bins, int skip)
 	}
 	for (int i = 0; i < BINS; ++i)
 		avg_pwr[i] = tmp[i];
-	rf_offset = (rf_offset + bins) & (BINS - 1);
-		// the bins coming in at an edge start over, without data
-	int first = bins > 0 ? BINS - bins : 0;
-	int last = bins > 0 ? BINS : -bins;
-	for (int b = first; b < last; ++b)
-		rf_hold[(b + rf_offset) & (BINS - 1)] = Hold();
 }
 
 void change_rf_top(int dB)
