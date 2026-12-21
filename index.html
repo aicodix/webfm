@@ -11,6 +11,12 @@
 #gain-value { min-width: 4em; }
 #no-webusb { color: #c00000; }
 footer { margin-top: 2em; font-size: smaller; }
+#output figure { display: inline-block; margin: 0 8px 8px 0; vertical-align: top; }
+#output figcaption { padding: 0 16px; max-width: 1024px; font-size: smaller; }
+#output .row { display: flex; flex-wrap: wrap; }
+#output .row figcaption { max-width: 256px; }
+.axis { position: relative; width: 1056px; height: 1.3em; margin-top: -12px; font-size: smaller; }
+.axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -58,13 +64,33 @@ on a computer or an Android device.
 <button id="background-toggle" onclick="toggle_background();">toggle background</button>
 </fieldset>
 </div>
-<p id="output" onmousemove="mouseMove(event);" onmousedown="mouseDown(event);" onmouseup="mouseUp(event);">
-<canvas id="scope" title="I/Q of the dongle"></canvas>
-<canvas id="stereo" title="left and right: mono is vertical, the bar below shows their correlation from -1 to +1"></canvas><br />
-<canvas id="spectrum" title="RF spectrum, drag to tune"></canvas><br />
-<canvas id="spectrogram"></canvas><br />
-<canvas id="multiplex" title="demodulated multiplex from 0 to 100 kHz, lines at 19, 38, 57 and 76 kHz: audio up to 15 kHz, pilot, L-R from 23 to 53 kHz and RDS"></canvas>
-</p>
+<div id="output" onmousemove="mouseMove(event);" onmousedown="mouseDown(event);" onmouseup="mouseUp(event);">
+<div class="row">
+<figure>
+<canvas id="scope"></canvas>
+<figcaption><b>I/Q</b> from the dongle: a round circle is good, flat sides mean it clips</figcaption>
+</figure>
+<figure>
+<canvas id="stereo"></canvas>
+<figcaption><b>Stereo</b>: left against right, mono is vertical.<br />The bar is their correlation, from &minus;1 to +1</figcaption>
+</figure>
+</div>
+<figure>
+<canvas id="spectrum"></canvas>
+<div class="axis" id="rf-axis"></div>
+<figcaption><b>RF spectrum</b>: 2.4 MHz around the tuned frequency, drag it to tune</figcaption>
+</figure>
+<figure>
+<canvas id="spectrogram"></canvas>
+<figcaption><b>Waterfall</b>: the RF spectrum over the last 3.5 seconds, newest at the top</figcaption>
+</figure>
+<figure>
+<canvas id="multiplex"></canvas>
+<div class="axis" id="mpx-axis"></div>
+<figcaption><b>Multiplex</b>: the demodulated signal from 0 to 100 kHz, with the audio (L+R) up to 15 kHz,
+the pilot at 19 kHz, L&minus;R around 38 kHz and RDS at 57 kHz</figcaption>
+</figure>
+</div>
 <footer>
 <p>
 Source code: <a href="https://github.com/aicodix/webfm">https://github.com/aicodix/webfm</a><br />
@@ -116,6 +142,7 @@ function on_message(e) {
 	case "freq":
 		current_freq = msg.value;
 		document.getElementById("actual-freq").textContent = msg.value + " Hz";
+		rf_centre.textContent = (msg.value / 1e6).toFixed(3) + " MHz";
 		break;
 	case "gains":
 		init_gain(msg.value);
@@ -203,6 +230,39 @@ function toggle_rainbow() {
 function toggle_phosphor() {
 	send("phosphor");
 }
+
+	// tick labels under a canvas, at the pixels the module draws its lines
+const canvas_pad = 16, canvas_width = 1024;
+
+function axis(id, ticks) {
+	const row = document.getElementById(id);
+	const spans = ticks.map(([pos, text]) => {
+		const span = document.createElement("span");
+		span.style.left = canvas_pad + pos * canvas_width + "px";
+		span.textContent = text;
+		row.appendChild(span);
+		return span;
+	});
+		// keep the labels at the edges inside
+	ticks.forEach(([pos], i) => {
+		if (pos == 0)
+			spans[i].style.transform = "none";
+		if (pos == 1)
+			spans[i].style.transform = "translateX(-100%)";
+	});
+	return spans;
+}
+
+const rf_span = sample_rate / 1e6;
+const rf_centre = axis("rf-axis", [
+	[0.5 - 1 / rf_span, "\u22121 MHz"], [0.5 - 0.5 / rf_span, "\u22120.5 MHz"], [0.5, "tuned"],
+	[0.5 + 0.5 / rf_span, "+0.5 MHz"], [0.5 + 1 / rf_span, "+1 MHz"]
+])[2];
+
+axis("mpx-axis", [
+	[0, "0"], [0.075, "L+R"], [0.19, "19 kHz pilot"], [0.38, "38 kHz L\u2212R"],
+	[0.57, "57 kHz RDS"], [0.76, "76 kHz"], [1, "100 kHz"]
+]);
 
 var gains = [];
 
