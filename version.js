@@ -17,7 +17,7 @@ import { BLAKE2s } from "./blake2s.js";
 
 /* the files the page runs from, version.js last */
 export const page_files = [
-	"index.html", "worker.js", "audio.js", "e4000.js", "r820t.js", "rtl2832u.js",
+	"index.html", "worker.js", "audio.js", "e4000.js", "r820t.js", "rtl2832u.js", "rds.js",
 	"webfm.wasm", "blake2s.js", "version.js"
 ];
 

@@ -10,6 +10,10 @@
 #gain-slider { width: 200px; }
 #gain-value { min-width: 4em; }
 #width { min-width: 6.5em; }
+#rds { flex: 1 1 100%; }
+#rds-ps { font-family: monospace; font-size: 1.4em; font-weight: bold; white-space: pre; min-width: 8ch; }
+#rds-rt { flex: 1 1 24em; }
+#rds-info { font-size: smaller; }
 .level { min-width: 3.5em; }
 #no-webusb { color: #c00000; }
 footer { margin-top: 2em; font-size: smaller; }
@@ -39,6 +43,12 @@ on a computer or an Android device.
 <button id="device-toggle" onclick="toggle_device(this);">Connect</button>
 <button id="status-bar" disabled>Not connected</button>
 <button id="actual-freq" disabled>Actual frequency</button>
+</fieldset>
+<fieldset id="rds">
+<legend>RDS</legend>
+<span id="rds-ps" title="the name of the station"></span>
+<span id="rds-rt" title="RadioText"></span>
+<span id="rds-info"></span>
 </fieldset>
 <fieldset>
 <legend>Gain</legend>
@@ -162,6 +172,9 @@ function on_message(e) {
 	case "gains":
 		init_gain(msg.value);
 		break;
+	case "rds":
+		show_rds(msg.value);
+		break;
 	case "width":
 		document.getElementById("width").textContent = msg.value < 0 ? "mono" : msg.value + "% stereo";
 		break;
@@ -235,12 +248,58 @@ context.audioWorklet.addModule("audio.js" + suffix)
 	.catch(handle_error);
 }
 
+// the programme types of RDS, and of RBDS in the Americas
+const pty_rds = ["", "News", "Current affairs", "Information", "Sport", "Education", "Drama", "Culture",
+	"Science", "Varied", "Pop music", "Rock music", "Easy listening", "Light classical", "Serious classical",
+	"Other music", "Weather", "Finance", "Children's programmes", "Social affairs", "Religion", "Phone-in",
+	"Travel", "Leisure", "Jazz music", "Country music", "National music", "Oldies music", "Folk music",
+	"Documentary", "Alarm test", "Alarm"];
+const pty_rbds = ["", "News", "Information", "Sports", "Talk", "Rock", "Classic rock", "Adult hits",
+	"Soft rock", "Top 40", "Country", "Oldies", "Soft", "Nostalgia", "Jazz", "Classical", "Rhythm and blues",
+	"Soft rhythm and blues", "Language", "Religious music", "Religious talk", "Personality", "Public",
+	"College", "", "", "", "", "", "Weather", "Emergency test", "Emergency"];
+
+var rds_state;
+
+function show_rds(state) {
+	rds_state = state;
+	const ps = document.getElementById("rds-ps");
+	const rt = document.getElementById("rds-rt");
+	const info = document.getElementById("rds-info");
+	if (!state || !state.synced && !state.ps) {
+		ps.textContent = connected ? "no RDS" : "";
+		rt.textContent = info.textContent = "";
+		return;
+	}
+	ps.textContent = state.ps || "\u2026";
+	rt.textContent = state.rt;
+	const parts = [];
+	if (state.pty) {
+		const names = document.getElementById("region").value == "2" ? pty_rbds : pty_rds;
+		parts.push(names[state.pty] || "PTY " + state.pty);
+	}
+	if (state.pi != null)
+		parts.push("PI " + state.pi.toString(16).toUpperCase().padStart(4, "0"));
+	if (state.tp)
+		parts.push(state.ta ? "traffic now" : "traffic");
+	if (state.time) {
+		const local = new Date(state.time.utc + state.time.offset * 60000);
+		const two = x => String(x).padStart(2, "0");
+		const hours = state.time.offset / 60;
+		parts.push(two(local.getUTCHours()) + ":" + two(local.getUTCMinutes()) +
+			" UTC" + (hours < 0 ? "\u2212" : "+") + Math.abs(hours));
+	}
+	parts.push(state.synced ? state.ok + "% blocks" : "lost");
+	info.textContent = parts.join(" \u00b7 ");
+}
+
 function change_type(v) {
 	send("type", Number(v));
 }
 
 function change_region(v) {
 	send("region", Number(v));
+	show_rds(rds_state);
 }
 
 function change_rf_top(v) {

@@ -46,6 +46,7 @@ make check                  # checks version.js against version.mjs
 - `audio.js`: an audio worklet that plays the samples and follows the clock
   drift between the dongle and the sound card
 - `e4000.js`, `r820t.js`, `rtl2832u.js`: tuner and USB drivers
+- `rds.js`: block sync, error correction and the groups of RDS
 - `version.js`, `blake2s.js`: the fingerprint shown in the footer
 
 They only talk through messages, so no `SharedArrayBuffer` and no special

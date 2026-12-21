@@ -63,6 +63,15 @@ __attribute__((visibility("default")))
 int blend_width();
 
 __attribute__((visibility("default")))
+int rds_count_bits();
+
+__attribute__((visibility("default")))
+unsigned char *rds_pointer();
+
+__attribute__((visibility("default")))
+void rds_clear();
+
+__attribute__((visibility("default")))
 int scope_length();
 
 __attribute__((visibility("default")))

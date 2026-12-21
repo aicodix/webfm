@@ -7,7 +7,7 @@ Copyright 2019 Ahmet Inan <inan@aicodix.de>
 	// load the files the page fingerprinted, not older ones from the cache
 const version = location.search;
 
-importScripts("e4000.js" + version, "r820t.js" + version, "rtl2832u.js" + version);
+importScripts("e4000.js" + version, "r820t.js" + version, "rtl2832u.js" + version, "rds.js" + version);
 
 const sample_rate = 2400000;
 const transfers = 10;
@@ -21,6 +21,7 @@ var rtl, device;
 var connected = false;
 var session = 0;
 var width_count = 0;
+const rds = RDS(state => post("rds", state));
 var current_freq = 106400000;
 	// the frequency the RF spectrum shows, moved in steps of its bins
 var spectrum_freq;
@@ -95,6 +96,13 @@ function feed(id) {
 				width_count = 0;
 				post("width", wasm.blend_width());
 			}
+			const count = wasm.rds_count_bits();
+			if (count) {
+				const bits = new Uint8Array(wasm.memory.buffer, wasm.rds_pointer(), count);
+				for (let i = 0; i < count; ++i)
+					rds.bit(bits[i]);
+				wasm.rds_clear();
+			}
 		} catch (e) {
 			handle_error(e);
 		}
@@ -156,6 +164,7 @@ function stop(text) {
 	connected = false;
 	++session;
 	freq_next = gain_next = undefined;
+	rds.reset();
 	post("connected", false);
 	update_status(text);
 }
@@ -181,6 +190,8 @@ function tune(freq) {
 	current_freq = freq;
 	if (!connected)
 		return;
+		// maybe another station
+	rds.reset();
 	if (freq_busy) {
 		freq_next = freq;
 		return;

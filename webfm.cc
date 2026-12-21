@@ -422,6 +422,87 @@ cmplx stereo_blend(cmplx lr, float quad)
 	return cmplx(m + s, m - s);
 }
 
+// RDS: BPSK of biphase symbols on 57 kHz, 1187.5 bit/s, differentially coded.
+// Mixed down with a free running oscillator, so it works without a pilot too,
+// as the Costas loop takes out the phase and the small offset of the carrier.
+// Accumulating 128 samples decimates 2.4 MHz to 18.75 kHz and puts nulls near
+// 38 and 76 kHz, the lowpass keeps the 2.4 kHz of RDS. A matched filter for the
+// biphase symbols, with early-late timing, gives the bits for the worker.
+static const int RDS_BITS = 256;
+static const int RDS_RATE = 18750;
+unsigned char rds_bits[RDS_BITS];
+int rds_count;
+cmplx rds_osc(1.f, 0.f), rds_step, rds_acc, rds_carrier(1.f, 0.f);
+int rds_decim = 128, rds_pos, rds_renorm;
+DSP::BiquadCascade<cmplx, float, 2> rds_lp;
+float rds_freq, rds_power = 1.f;
+// the matched filter: the most recent half bit minus the half bit before it
+float rds_line[16], rds_recent, rds_older;
+int rds_line_pos;
+// its outputs, for the timing of the bits
+float rds_hist[32];
+long long rds_n;
+double rds_next;
+float rds_spb;
+bool rds_last;
+// the Costas loop, about 50 Hz wide, and the timing loop
+static constexpr float RDS_ALPHA = 0.03f, RDS_BETA = 0.0003f, RDS_TIMING = 0.5f;
+static const int RDS_EARLY = 2;
+
+float rds_at(double t)
+{
+	long long i = (long long)t;
+	float f = float(t - double(i));
+	return (1.f - f) * rds_hist[i & 31] + f * rds_hist[(i + 1) & 31];
+}
+
+void rds_sample(cmplx x)
+{
+	x = rds_lp(x);
+	cmplx z = x * conj(rds_carrier);
+	rds_power = DSP::lerp(rds_power, norm(z), 0.01f);
+	float err = z.real() * z.imag() / (rds_power + 1e-20f);
+	rds_freq += RDS_BETA * err;
+	float d = rds_freq + RDS_ALPHA * err;
+	rds_carrier *= cmplx(1.f - 0.5f * d * d, d);
+	rds_carrier /= abs(rds_carrier);
+	float v = z.real();
+	float mid = rds_line[(rds_line_pos + 8) & 15];
+	float out = rds_line[rds_line_pos];
+	rds_recent += v - mid;
+	rds_older += mid - out;
+	rds_line[rds_line_pos] = v;
+	rds_line_pos = (rds_line_pos + 1) & 15;
+	rds_hist[rds_n & 31] = rds_recent - rds_older;
+	if (double(rds_n) >= rds_next + RDS_EARLY) {
+		float y = rds_at(rds_next);
+		float early = abs(rds_at(rds_next - RDS_EARLY));
+		float late = abs(rds_at(rds_next + RDS_EARLY));
+		float e = (late - early) / (late + early + 1e-20f);
+		rds_next += rds_spb + RDS_TIMING * e;
+		bool bit = y > 0.f;
+		if (rds_count < RDS_BITS)
+			rds_bits[rds_count++] = bit != rds_last;
+		rds_last = bit;
+	}
+	++rds_n;
+}
+
+void rds_input(float mpx)
+{
+	rds_osc *= rds_step;
+	if (++rds_renorm >= 4096) {
+		rds_renorm = 0;
+		rds_osc /= abs(rds_osc);
+	}
+	rds_acc += mpx * rds_osc;
+	if (++rds_pos >= rds_decim) {
+		rds_pos = 0;
+		rds_sample(rds_acc / float(rds_decim));
+		rds_acc = cmplx(0.f, 0.f);
+	}
+}
+
 void produce_output()
 {
 	for (int i = 0; i < INPUT; ++i) {
@@ -429,6 +510,7 @@ void produce_output()
 		iq = iflp(iq);
 		iq = normalize(iq);
 		float phase = demod(iq);
+		rds_input(phase);
 		float mpx = mpxlp(phase);
 		if (++mpx_count >= MPX_DECIMATE) {
 			mpx_count = 0;
@@ -580,6 +662,22 @@ int blend_width()
 	return mono ? -1 : int(nearbyint(100.f * blend_gain));
 }
 
+// the RDS bits since the last call of rds_clear()
+int rds_count_bits()
+{
+	return rds_count;
+}
+
+unsigned char *rds_pointer()
+{
+	return rds_bits;
+}
+
+void rds_clear()
+{
+	rds_count = 0;
+}
+
 void consumed_output(int len)
 {
 	len = min(len, cur_opos);
@@ -604,6 +702,10 @@ void change_irate(int rate)
 	aalp.lowpass(15000, rate);
 	quadlp.lowpass(15000, rate);
 	mpxlp.lowpass(100000, rate);
+	rds_decim = max(1, rate / RDS_RATE);
+	rds_step = cmplx(DSP::UnitCircle<float>::cos(57000, rate), -DSP::UnitCircle<float>::sin(57000, rate));
+	rds_lp.lowpass(2400, rate / rds_decim);
+	rds_spb = float(rate / rds_decim) / 1187.5f;
 		// the central difference of the pilot is 2 sin(w) times its cosine
 	quad_cos = 1.f / (2.f * DSP::UnitCircle<float>::sin(19000, rate));
 }
