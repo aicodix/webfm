@@ -19,6 +19,18 @@ make
 
 Use `make DSP=/path/to/dsp` if the library is somewhere else.
 
+The module is built with `-nostdlib`, so [quirks.hh](quirks.hh) provides the
+few math functions the DSP code needs. [webfm.hh](webfm.hh) shows how functions
+are exported to JavaScript. To read the generated code, build
+[WABT](https://github.com/WebAssembly/wabt) and run:
+
+```
+wasm2wat webfm.wasm
+```
+
+The page loads the committed `webfm.wasm`, so commit it again after changing
+`webfm.cc`.
+
 ## Run
 
 WebUSB needs a browser that supports it, such as Chrome, and a page served

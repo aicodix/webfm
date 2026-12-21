@@ -9,6 +9,8 @@
 #controls fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
 #gain-slider { width: 200px; }
 #gain-value { min-width: 4em; }
+#no-webusb { color: #c00000; }
+footer { margin-top: 2em; font-size: smaller; }
 </style>
 </head>
 <body>
@@ -196,7 +198,17 @@ function toggle_device(button) {
 		disconnect(button);
 }
 
-navigator.usb.getDevices()
+const webusb = "usb" in navigator;
+
+window.addEventListener("DOMContentLoaded", () => {
+	if (webusb)
+		return;
+	document.getElementById("no-webusb").hidden = false;
+	document.getElementById("device-toggle").disabled = true;
+	update_status("WebUSB not available");
+});
+
+if (webusb) navigator.usb.getDevices()
 	.then(devices => {
 		let device;
 		filters.forEach(f => {
@@ -315,17 +327,16 @@ WebAssembly.instantiateStreaming(fetch("webfm.wasm"))
 	});
 
 </script>
-<p>
 <h1>WebUSB and WebAssembly RTL-SDR Example</h1>
-Source code: <a href="https://github.com/aicodix/webfm">https://github.com/aicodix/webfm</a><br />
-You need to build LLVM and Clang with the WebAssembly target enabled.<br />
-Get our C++ DSP code library from: <a href="https://github.com/aicodix/dsp">https://github.com/aicodix/dsp</a><br />
-Then use the <a href="Makefile">Makefile</a> to compile <a href="webfm.cc">webfm.cc</a> to <a href="webfm.wasm">webfm.wasm</a>.<br />
-Build WABT and use wasm2wat to get a human readable assembly.<br />
-Look at <a href="webfm.hh">webfm.hh</a> to find out how functions can be imported or exported and at <a href="quirks.hh">quirks.hh</a> for dealing with "-nostdlib".<br />
-This code is released under the <a href="https://landley.net/toybox/license.html">"zero clause" BSD license</a>. See <a href="LICENSE">LICENSE</a> for details.<br />
+<p>
+FM radio for RTL-SDR dongles with an E4000 or R820T tuner.<br />
+Click "Connect" and drag the spectrum to tune.
 Don't forget to disconnect when leaving this page.
-Below is the output of this example:
+</p>
+<p id="no-webusb" hidden>
+<strong>WebUSB is not available.</strong>
+Please use a browser that supports it, such as Chrome, Edge or Opera,
+on a computer or an Android device.
 </p>
 <div id="controls">
 <fieldset>
@@ -365,5 +376,13 @@ Below is the output of this example:
 <canvas id="spectrum"></canvas><br />
 <canvas id="spectrogram"></canvas>
 </p>
+<footer>
+<p>
+Source code: <a href="https://github.com/aicodix/webfm">https://github.com/aicodix/webfm</a><br />
+This code is released under the <a href="https://landley.net/toybox/license.html">"zero clause" BSD license</a>.<br />
+DISCLAIMER: This software is provided "as is", without warranty of any kind.
+Use it at your own risk.
+</p>
+</footer>
 </body>
 </html>
