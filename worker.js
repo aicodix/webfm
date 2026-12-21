@@ -18,6 +18,7 @@ var rtl, device;
 var connected = false;
 var session = 0;
 var current_freq = 106400000;
+var gains = [];
 
 function post(type, value) {
 	postMessage({type: type, value: value});
@@ -78,6 +79,8 @@ function feed(id) {
 			return;
 		try {
 			input.set(new Uint8Array(buf, 0, Math.min(buf.byteLength, input.length)));
+			if (agc)
+				measure();
 			wasm.process_input();
 			send_audio();
 		} catch (e) {
@@ -126,7 +129,9 @@ function connect(manual) {
 					connected = true;
 					post("connected", true);
 					tune(current_freq);
-					post("gains", rtl.getGains());
+					gains = rtl.getGains();
+					agc_index = gains.length >> 1;
+					post("gains", gains);
 					const id = ++session;
 					for (let i = 0; i < transfers; ++i)
 						feed(id);
@@ -184,11 +189,78 @@ function tune(freq) {
 		});
 }
 
-var gain_busy = false;
-var gain_next;
+// The tuner AGC only protects the tuner and nothing watches the ADC,
+// so we look for clipped samples and adjust the manual gain ourselves.
+var agc = false;
+var agc_index = 0;
+var agc_blocks = 0;
+var agc_clips = 0;
+var agc_peak = 0;
+var agc_quiet = 0;
+var agc_hold = 0;
+
+function measure() {
+	if (agc_hold > 0) {
+			// skip data that was still in flight while changing the gain
+		--agc_hold;
+		return;
+	}
+	let clips = 0, low = 255, high = 0;
+	for (let i = 0; i < input.length; ++i) {
+		const v = input[i];
+		if (v == 0 || v == 255)
+			++clips;
+		low = Math.min(low, v);
+		high = Math.max(high, v);
+	}
+	agc_clips += clips;
+	agc_peak = Math.max(agc_peak, high - 127.5, 127.5 - low);
+	if (++agc_blocks < 8)
+		return;
+	const samples = agc_blocks * input.length;
+	let index = agc_index;
+	if (agc_clips > samples * 1e-4) {
+		index -= agc_clips > samples * 1e-2 ? 3 : 1;
+		agc_quiet = 0;
+	} else if (agc_peak < 64) {
+			// raise slowly with some headroom, faster with plenty
+		if (++agc_quiet >= (agc_peak < 32 ? 2 : 5)) {
+			index += agc_peak < 16 ? 3 : 1;
+			agc_quiet = 0;
+		}
+	} else {
+		agc_quiet = 0;
+	}
+	agc_blocks = agc_clips = agc_peak = 0;
+	index = Math.min(Math.max(index, 0), gains.length - 1);
+	if (index != agc_index) {
+		agc_index = index;
+		agc_hold = 2 * transfers;
+		set_gain(index);
+		post("agc", index);
+	}
+}
 
 // negative index means auto gain
 function gain(index) {
+	agc = index < 0;
+	if (!connected)
+		return;
+	if (agc) {
+		agc_blocks = agc_clips = agc_peak = agc_quiet = 0;
+		agc_hold = 2 * transfers;
+		post("agc", agc_index);
+		index = agc_index;
+	} else {
+		agc_index = index;
+	}
+	set_gain(index);
+}
+
+var gain_busy = false;
+var gain_next;
+
+function set_gain(index) {
 	if (!connected)
 		return;
 	if (gain_busy) {
@@ -196,14 +268,14 @@ function gain(index) {
 		return;
 	}
 	gain_busy = true;
-	(index < 0 ? rtl.setAutoGain() : rtl.setManualGain(index))
+	rtl.setManualGain(index)
 		.catch(handle_error)
 		.then(() => {
 			gain_busy = false;
 			if (gain_next != undefined) {
 				let next = gain_next;
 				gain_next = undefined;
-				gain(next);
+				set_gain(next);
 			}
 		});
 }

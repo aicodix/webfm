@@ -112,6 +112,9 @@ radio.onmessage = e => {
 	case "gains":
 		init_gain(msg.value);
 		break;
+	case "agc":
+		show_agc(msg.value);
+		break;
 	case "connected":
 		connected = msg.value;
 		document.getElementById("device-toggle").textContent = connected ? "Disconnect" : "Connect";
@@ -188,6 +191,13 @@ function change_gain() {
 	let index = Number(document.getElementById("gain-slider").value);
 	document.getElementById("gain-value").textContent = auto ? "auto" : gains[index] + " dB";
 	send("gain", auto ? -1 : index);
+}
+
+function show_agc(index) {
+	if (!document.getElementById("gain-auto").checked)
+		return;
+	document.getElementById("gain-slider").value = index;
+	document.getElementById("gain-value").textContent = "auto, " + gains[index] + " dB";
 }
 
 function manual_gain() {
