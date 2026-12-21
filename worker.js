@@ -198,6 +198,7 @@ var agc_clips = 0;
 var agc_peak = 0;
 var agc_quiet = 0;
 var agc_hold = 0;
+const agc_limit = 115;
 
 function measure() {
 	if (agc_hold > 0) {
@@ -222,14 +223,19 @@ function measure() {
 	if (agc_clips > samples * 1e-4) {
 		index -= agc_clips > samples * 1e-2 ? 3 : 1;
 		agc_quiet = 0;
-	} else if (agc_peak < 64) {
-			// raise slowly with some headroom, faster with plenty
-		if (++agc_quiet >= (agc_peak < 32 ? 2 : 5)) {
-			index += agc_peak < 16 ? 3 : 1;
+	} else {
+			// Schmitt trigger: only raise as far as the peak after
+			// the step still stays below the clipping threshold
+		let next = index;
+		while (next + 1 < gains.length && next - index < 6 &&
+			agc_peak * Math.pow(10, (gains[next + 1] - gains[index]) / 20) < agc_limit)
+			++next;
+		if (next > index && ++agc_quiet >= 2) {
+			index = next;
+			agc_quiet = 0;
+		} else if (next == index) {
 			agc_quiet = 0;
 		}
-	} else {
-		agc_quiet = 0;
 	}
 	agc_blocks = agc_clips = agc_peak = 0;
 	index = Math.min(Math.max(index, 0), gains.length - 1);
