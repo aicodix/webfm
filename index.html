@@ -34,8 +34,9 @@ footer { margin-top: 2em; font-size: smaller; }
 .names { position: relative; display: inline-block; }
 .names canvas { display: block; }
 .names span { position: absolute; top: 4px; transform: translateX(-50%); white-space: nowrap; font-size: smaller;
-	padding: 0 0.3em; border-radius: 3px; pointer-events: none;
+	padding: 0 0.3em; border-radius: 3px; cursor: pointer; user-select: none;
 	background: light-dark(rgba(255, 255, 255, 0.75), rgba(0, 0, 0, 0.6)); color: light-dark(black, white); }
+.names span:hover { outline: 1px solid currentColor; }
 .names span::after { content: "\25BE"; position: absolute; left: 50%; top: 1.1em; transform: translateX(-50%); }
 </style>
 </head>
@@ -367,19 +368,27 @@ function remember_name(state) {
 		show_names();
 }
 
-// over the RF spectrum, at the pixel of each frequency in view
+// over the RF spectrum, at the pixel of each frequency in view, a click tunes there.
+// Each label stays the same element, only moved, so a click does not get lost.
+const name_labels = new Map();
+
 function show_names() {
 	const box = document.getElementById("rf-names");
-	box.querySelectorAll("span").forEach(span => span.remove());
 	for (const [f, name] of station_names) {
+		let span = name_labels.get(f);
+		if (!span) {
+			span = document.createElement("span");
+			span.title = "tune to " + f + " MHz";
+				// not the start of a drag of the spectrum
+			span.onmousedown = e => e.stopPropagation();
+			span.onclick = () => send("tune", Math.round(f * 10) * 100000);
+			box.appendChild(span);
+			name_labels.set(f, span);
+		}
 		const pos = 0.5 + (f * 1e6 - current_freq) / sample_rate;
-		if (pos < 0.02 || pos > 0.98)
-			continue;
-		const span = document.createElement("span");
+		span.hidden = pos < 0.02 || pos > 0.98;
 		span.style.left = canvas_pad + pos * canvas_width + "px";
 		span.textContent = name;
-		span.title = f + " MHz";
-		box.appendChild(span);
 	}
 }
 
