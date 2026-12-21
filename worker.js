@@ -213,7 +213,8 @@ function tune(freq) {
 // and never back to a gain that clipped recently, as the gain table is
 // only a guess for the real tuner.
 const agc_window = 4;		// blocks per measurement
-const agc_limit = 115;		// the highest peak allowed after a step up, of 127.5
+const agc_limit = 115;		// the highest level allowed after a step up, of 127.5
+const agc_share = 1e-3;		// the share of samples that may clip, and that the level ignores
 const agc_calm = 5000;		// ms without clipping before a step up
 const agc_quick = 1000;		// the same with at least 12 dB of headroom
 const agc_memory = 60000;	// ms a gain that clipped stays out of reach
@@ -222,6 +223,10 @@ var agc_index = 0;
 var agc_blocks = 0;
 var agc_clips = 0;
 var agc_peak = 0;
+	// the distance of each byte from the middle, and how many samples had it,
+	// so the level is the 99.9th percentile and not a single outlier
+const agc_distance = Uint8Array.from({length: 256}, (_, v) => Math.abs(2 * v - 255) >> 1);
+const agc_histogram = new Uint32Array(128);
 var agc_hold = 0;
 var agc_clipping = 0;
 var agc_calm_since = 0;
@@ -230,6 +235,7 @@ var agc_clipped = [];
 
 function agc_reset() {
 	agc_blocks = agc_clips = agc_peak = agc_clipping = 0;
+	agc_histogram.fill(0);
 	agc_recent = [];
 		// skip the data still in flight with the old gain
 	agc_hold = transfers + 2;
@@ -241,22 +247,23 @@ function measure() {
 		--agc_hold;
 		return;
 	}
-	let clips = 0, low = 255, high = 0;
-	for (let i = 0; i < input.length; ++i) {
-		const v = input[i];
-		if (v == 0 || v == 255)
-			++clips;
-		low = Math.min(low, v);
-		high = Math.max(high, v);
-	}
-	agc_clips += clips;
-	agc_peak = Math.max(agc_peak, high - 127.5, 127.5 - low);
+	for (let i = 0; i < input.length; ++i)
+		++agc_histogram[agc_distance[input[i]]];
 	if (++agc_blocks < agc_window)
 		return;
 	const now = performance.now();
+	const samples = agc_blocks * input.length;
+		// samples at 0 or 255 have the largest distance
+	agc_clips = agc_histogram[127];
+		// the 99.9th percentile: the distance that only 0.1% of the samples exceed
+	let above = 0, level = 127;
+	while (level > 0 && above + agc_histogram[level] <= samples * agc_share)
+		above += agc_histogram[level--];
+	agc_peak = level + 0.5;
+	agc_histogram.fill(0);
 		// 0.1% of the samples, as an overloaded ADC clips many more,
 		// while a burst of interference clips a few, whatever the gain
-	const clipped = agc_clips > agc_blocks * input.length * 1e-3;
+	const clipped = agc_clips > samples * agc_share;
 	let index = agc_index;
 	if (clipped) {
 		agc_calm_since = now;
@@ -271,7 +278,7 @@ function measure() {
 		while (agc_recent[0][0] < now - agc_calm)
 			agc_recent.shift();
 		const highest = ms => Math.max(...agc_recent.filter(([t]) => t >= now - ms).map(([, p]) => p));
-			// the highest peak of the last second, or of the last five
+			// the highest level of the last second, or of the last five
 		const quick = highest(agc_quick) < agc_limit / 4;
 		const calm = quick ? agc_quick : agc_calm;
 		const next = index + 1;
