@@ -203,25 +203,36 @@ function tune(freq) {
 }
 
 // The tuner AGC only protects the tuner and nothing watches the ADC,
-// so we look for clipped samples and adjust the manual gain ourselves.
+// so we look for clipped samples and adjust the manual gain ourselves:
+// one step down while it clips, one step up only after a long calm,
+// and never back to a gain that clipped recently, as the gain table is
+// only a guess for the real tuner.
+const agc_window = 4;		// blocks per measurement
+const agc_limit = 115;		// the highest peak allowed after a step up, of 127.5
+const agc_calm = 5000;		// ms without clipping before a step up
+const agc_quick = 1000;		// the same with at least 12 dB of headroom
+const agc_memory = 60000;	// ms a gain that clipped stays out of reach
 var agc = false;
 var agc_index = 0;
 var agc_blocks = 0;
 var agc_clips = 0;
 var agc_peak = 0;
-var agc_quiet = 0;
 var agc_hold = 0;
-const agc_limit = 115;
-	// the gain table is only a guess for the real tuner: a gain that clipped
-	// stays out of reach for a while, longer each time it clips again
-var agc_ceiling = Infinity;
-var agc_until = 0;
-var agc_backoff = 10000;
-var agc_last_clip = -Infinity;
+var agc_clipping = 0;
+var agc_calm_since = 0;
+var agc_recent = [];	// the peaks of the measurements since the last change, with their time
+var agc_clipped = [];
+
+function agc_reset() {
+	agc_blocks = agc_clips = agc_peak = agc_clipping = 0;
+	agc_recent = [];
+		// skip the data still in flight with the old gain
+	agc_hold = transfers + 2;
+	agc_calm_since = performance.now();
+}
 
 function measure() {
 	if (agc_hold > 0) {
-			// skip data that was still in flight while changing the gain
 		--agc_hold;
 		return;
 	}
@@ -235,43 +246,42 @@ function measure() {
 	}
 	agc_clips += clips;
 	agc_peak = Math.max(agc_peak, high - 127.5, 127.5 - low);
-	if (++agc_blocks < 8)
+	if (++agc_blocks < agc_window)
 		return;
-	const samples = agc_blocks * input.length;
-	let index = agc_index;
 	const now = performance.now();
-	if (now > agc_until)
-		agc_ceiling = Infinity;
-	if (agc_clips > samples * 1e-4) {
-			// clipping again soon after the last time means the guess is still wrong
-		if (now - agc_last_clip < 2 * agc_backoff)
-			agc_backoff = Math.min(2 * agc_backoff, 80000);
-		else
-			agc_backoff = 10000;
-		agc_last_clip = now;
-		agc_ceiling = agc_index - 1;
-		agc_until = now + agc_backoff;
-		index -= agc_clips > samples * 1e-2 ? 3 : 1;
-		agc_quiet = 0;
-	} else {
-			// Schmitt trigger: only raise as far as the peak after
-			// the step still stays below the clipping threshold
-		let next = index;
-		while (next + 1 < gains.length && next + 1 <= agc_ceiling && next - index < 6 &&
-			agc_peak * Math.pow(10, (gains[next + 1] - gains[index]) / 20) < agc_limit)
-			++next;
-		if (next > index && ++agc_quiet >= 2) {
-			index = next;
-			agc_quiet = 0;
-		} else if (next == index) {
-			agc_quiet = 0;
+		// 0.1% of the samples, as an overloaded ADC clips many more,
+		// while a burst of interference clips a few, whatever the gain
+	const clipped = agc_clips > agc_blocks * input.length * 1e-3;
+	let index = agc_index;
+	if (clipped) {
+		agc_calm_since = now;
+			// twice in a row, so a single burst of interference doesn't count
+		if (++agc_clipping >= 2) {
+			agc_clipped[index] = now;
+			--index;
 		}
+	} else {
+		agc_clipping = 0;
+		agc_recent.push([now, agc_peak]);
+		while (agc_recent[0][0] < now - agc_calm)
+			agc_recent.shift();
+		const highest = ms => Math.max(...agc_recent.filter(([t]) => t >= now - ms).map(([, p]) => p));
+			// the highest peak of the last second, or of the last five
+		const quick = highest(agc_quick) < agc_limit / 4;
+		const calm = quick ? agc_quick : agc_calm;
+		const next = index + 1;
+		const peak = highest(calm) * Math.pow(10, (gains[next] - gains[index]) / 20);
+			// a gain that clipped recently is out of reach, unless the signal is
+			// more than 6 dB weaker since, as then that clipping says nothing
+		const blocked = now - agc_clipped[next] < agc_memory && peak >= agc_limit / 2;
+		if (next < gains.length && now - agc_calm_since >= calm && !blocked && peak < agc_limit)
+			index = next;
 	}
 	agc_blocks = agc_clips = agc_peak = 0;
 	index = Math.min(Math.max(index, 0), gains.length - 1);
 	if (index != agc_index) {
 		agc_index = index;
-		agc_hold = 2 * transfers;
+		agc_reset();
 		set_gain(index);
 		post("agc", index);
 	}
@@ -283,11 +293,8 @@ function gain(index) {
 	if (!connected)
 		return;
 	if (agc) {
-		agc_blocks = agc_clips = agc_peak = agc_quiet = 0;
-		agc_ceiling = Infinity;
-		agc_backoff = 10000;
-		agc_last_clip = -Infinity;
-		agc_hold = 2 * transfers;
+		agc_clipped = [];
+		agc_reset();
 		post("agc", agc_index);
 		index = agc_index;
 	} else {
