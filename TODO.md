@@ -1,0 +1,9 @@
+### TODO
+
+* RDS: the station name (PS), RadioText, PI code, programme type and clock time. A BPSK signal on the 57 kHz subcarrier, three times the pilot, at 1187.5 bit/s, biphase and differentially coded, in blocks of 16 data bits and a 10 bit check word whose offset words mark the four blocks of a group. In `webfm.cc`: mix the multiplex down from 57 kHz, lowpass to a few kHz and decimate early, as that mixer and filter at 2.4 MHz will cost the most; a Costas loop, as not every station keeps the RDS carrier locked to the pilot; then the bit clock, for example with a Gardner detector. In `worker.js`: block sync over the syndrome of a sliding 26 bit window, correcting bursts of up to 5 bits, and the groups, sent to the page as messages. Write a small RDS encoder first, for a synthetic multiplex with known text at any noise level, and test every step against it before real stations
+* Automatic stereo blend: shrink L−R as the noise rises, as stereo is 8 to 13 dB noisier than mono on weak stations. The quadrature of the 38 kHz subcarrier carries nothing from the station, so its power measures the noise in the band of L−R
+* Co-channel canceller from the gist: start with a button that records the raw IQ to a file, then test the canceller from the simulation offline on a recording of two stations on one frequency, the stronger 6 to 20 dB above the weaker, then port it to C++ at around 400 kHz and add a switch between the strong and the weak station. Mono first, it fails for stereo so far
+* Tuning stops at 88 MHz, but the band starts at 87.5 MHz in Europe (`mouseMove` in `index.html`)
+* The headers of `e4000.js`, `r820t.js` and `rtl2832u.js` still say "JavaScript port of original work", while the README says the drivers were written from scratch, taking only register numbers and values
+* The title still says "WebUSB and WebAssembly RTL-SDR Example" instead of webfm
+* Remember the gain and the other settings over a reload
