@@ -36,6 +36,9 @@ __attribute__((visibility("default")))
 void consumed_output(int);
 
 __attribute__((visibility("default")))
+void shift_spectrum(int, int);
+
+__attribute__((visibility("default")))
 int output_length();
 
 __attribute__((visibility("default")))

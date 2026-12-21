@@ -228,6 +228,9 @@ float corr_lr, corr_ll, corr_rr;
 static const int HOLD = 128;
 typedef DSP::MovMinMax<float, HOLD> Hold;
 Hold rf_hold[BINS], mpx_hold[MPX_WIDTH];
+// the holds of the RF spectrum are a ring, so tuning only moves the offset,
+// and the blocks still in flight after tuning are skipped
+int rf_offset, rf_skip;
 float dB_low[BINS], dB_high[BINS], mpx_dB[MPX_WIDTH], mpx_low[MPX_WIDTH], mpx_high[MPX_WIDTH];
 
 // a line through the dB values from dB_max at the top to dB_min at the bottom
@@ -415,24 +418,32 @@ void process_input()
 		int real(buffer[2*i+0]), imag(buffer[2*i+1]);
 		scope.pixels[scope.width*imag+real] = 0xff000000 | draw_color;
 	}
-	float tmp_max = -1.f;
-	for (int k = 0; k < INPUT; k += BINS) {
-		fwd(output, input + k);
-		for (int i = 0; i < BINS; ++i) {
-			float scale = 1.f / BINS;
-			float pwr = norm(scale * output[i]);
-			tmp_max = max(tmp_max, pwr);
-			avg_pwr[i] = DSP::lerp(avg_pwr[i], pwr, 0.1f);
+	float tmp_max = avg_max;
+	bool fresh = rf_skip <= 0;
+	if (fresh) {
+		tmp_max = -1.f;
+		for (int k = 0; k < INPUT; k += BINS) {
+			fwd(output, input + k);
+			for (int i = 0; i < BINS; ++i) {
+				float scale = 1.f / BINS;
+				float pwr = norm(scale * output[i]);
+				tmp_max = max(tmp_max, pwr);
+				avg_pwr[i] = DSP::lerp(avg_pwr[i], pwr, 0.1f);
+			}
 		}
+	} else {
+		--rf_skip;
 	}
 	for (int i = 0; i < (BINS+1)/2; ++i)
 		dB_avg[i+BINS/2] = decibel(avg_pwr[i]);
 	for (int i = (BINS+1)/2; i < BINS; ++i)
 		dB_avg[i-(BINS+1)/2] = decibel(avg_pwr[i]);
 	for (int b = 0; b < BINS; ++b) {
-		rf_hold[b](dB_avg[b]);
-		dB_low[b] = rf_hold[b].minimum();
-		dB_high[b] = rf_hold[b].maximum();
+		Hold &hold = rf_hold[(b + rf_offset) & (BINS - 1)];
+		if (fresh)
+			hold(dB_avg[b]);
+		dB_low[b] = hold.minimum();
+		dB_high[b] = hold.maximum();
 	}
 	float tmp_min = dB_low[0];
 	for (int i = 1; i < BINS; ++i)
@@ -456,6 +467,33 @@ void process_input()
 			spectrogram.pixels[b] = rainbow(1.f-v);
 		else
 			spectrogram.pixels[b] = alpha(1.f-v) | draw_color;
+	}
+}
+
+// after tuning by bins of the RF spectrum, move its average and holds along,
+// and skip the next blocks, as they still hold samples of the old frequency
+void shift_spectrum(int bins, int skip)
+{
+	rf_skip = skip;
+	if (!bins)
+		return;
+	bins = min(max(bins, -BINS), BINS);
+		// the average is in the order of the FFT: bin i shows at (i + BINS/2) % BINS
+	float tmp[BINS];
+	for (int b = 0; b < BINS; ++b) {
+		int src = min(max(b + bins, 0), BINS - 1);
+		tmp[(b + BINS/2) % BINS] = avg_pwr[(src + BINS/2) % BINS];
+	}
+	for (int i = 0; i < BINS; ++i)
+		avg_pwr[i] = tmp[i];
+	rf_offset = (rf_offset + bins) & (BINS - 1);
+		// the bins coming in at an edge start over, from the average
+	int first = bins > 0 ? BINS - bins : 0;
+	int last = bins > 0 ? BINS : -bins;
+	for (int b = first; b < last; ++b) {
+		Hold &hold = rf_hold[(b + rf_offset) & (BINS - 1)];
+		hold = Hold();
+		hold(decibel(avg_pwr[(b + BINS/2) % BINS]));
 	}
 }
 

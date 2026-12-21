@@ -21,6 +21,8 @@ var rtl, device;
 var connected = false;
 var session = 0;
 var current_freq = 106400000;
+	// the frequency the RF spectrum shows, moved in steps of its bins
+var spectrum_freq;
 var gains = [];
 
 function post(type, value) {
@@ -182,6 +184,12 @@ function tune(freq) {
 	rtl.setCenterFrequency(freq)
 		.then(actual => {
 			current_freq = actual;
+			const bin = sample_rate / wasm.spectrum_width();
+			if (spectrum_freq == undefined)
+				spectrum_freq = actual;
+			const bins = Math.round((actual - spectrum_freq) / bin);
+			wasm.shift_spectrum(bins, transfers + 2);
+			spectrum_freq += bins * bin;
 			post("freq", actual);
 		}, handle_error)
 		.then(() => {
