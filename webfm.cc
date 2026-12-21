@@ -331,13 +331,8 @@ void draw_multiplex()
 	mpx_max = DSP::lerp(mpx_max, tmp_max, mpx_max < tmp_max ? 0.1f : 0.01f);
 	float dB_max = decibel(mpx_max);
 	dB_min = dB_max - 90.f;
-	if (show_phosphor) {
-		for (int i = 0; i < multiplex.length; ++i)
-			multiplex.pixels[i] = draw_color |
-				(((((unsigned)multiplex.pixels[i]>>24)*7)>>3)<<24);
-	} else {
-		multiplex.fill(draw_color);
-	}
+		// the hold shows the past, so no phosphor here
+	multiplex.fill(draw_color);
 		// pilot, L-R carrier and RDS
 	for (int f = 19000; f <= 76000; f += 19000)
 		multiplex.vline(f * MPX_WIDTH / 100000, 0xff7f7f7f);
@@ -426,13 +421,10 @@ void process_input()
 		for (int i = 0; i < scope.length; ++i)
 			scope.pixels[i] = draw_color |
 				(((((unsigned)scope.pixels[i]>>24)*7)>>3)<<24);
-		for (int i = 0; i < spectrum.length; ++i)
-			spectrum.pixels[i] = draw_color |
-				(((((unsigned)spectrum.pixels[i]>>24)*7)>>3)<<24);
 	} else {
 		scope.fill(draw_color);
-		spectrum.fill(draw_color);
 	}
+	spectrum.fill(draw_color);
 	for (int i = 0; i < INPUT; ++i) {
 		int real(buffer[2*i+0]), imag(buffer[2*i+1]);
 		scope.pixels[scope.width*imag+real] = 0xff000000 | draw_color;
