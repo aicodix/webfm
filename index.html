@@ -16,6 +16,10 @@
 #rds-info { font-size: smaller; }
 #rds-more { flex: 1 1 100%; font-size: smaller; }
 #rds-more:empty { display: none; }
+#rds-af { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 0.3em; align-items: center; font-size: smaller; }
+#rds-af:empty { display: none; }
+#rds-af button { font-size: inherit; padding: 0.1em 0.4em; }
+#rds-af button:disabled { font-weight: bold; }
 #rds-log { max-height: 30em; overflow: auto; margin: 0.5em 0 0; font-size: smaller; }
 #rds-counts { font-size: smaller; }
 .level { min-width: 3.5em; }
@@ -54,6 +58,7 @@ on a computer or an Android device.
 <span id="rds-rt" title="RadioText"></span>
 <span id="rds-info"></span>
 <span id="rds-more"></span>
+<span id="rds-af" title="the frequencies of this programme the station names, kept while hopping between them"></span>
 </fieldset>
 <fieldset>
 <legend>Gain</legend>
@@ -182,6 +187,7 @@ function on_message(e) {
 		current_freq = msg.value;
 		document.getElementById("actual-freq").textContent = msg.value + " Hz";
 		rf_centre.textContent = (msg.value / 1e6).toFixed(3) + " MHz";
+		show_af({ pi: null, af: [] });
 		break;
 	case "gains":
 		init_gain(msg.value);
@@ -326,13 +332,52 @@ function show_rds(state) {
 		more.push(state.stereo ? "sent as stereo" : "sent as mono");
 	if (state.ecc != null)
 		more.push("country code " + state.ecc.toString(16).toUpperCase().padStart(2, "0"));
-	if (state.af.length)
-		more.push("also on " + state.af.join(", ") + " MHz");
 	for (const other of state.others)
 		more.push("other network " + other.pi.toString(16).toUpperCase().padStart(4, "0") + (other.ps ? " " + other.ps.trim() : ""));
 	if (state.apps.length)
 		more.push("applications: " + state.apps.join(", "));
 	document.getElementById("rds-more").textContent = more.join(" \u00b7 ");
+	show_af(state);
+}
+
+// a button for each frequency of the programme, kept across tuning
+// until another programme shows up, so hopping between them keeps the list.
+// Another programme is a list without any of these, not another PI, as a PI
+// from a weak signal can come out wrong.
+const af_known = new Set();
+var af_shown = "";
+
+function show_af(state) {
+	if (state.af.length && !state.af.some(f => af_known.has(f)))
+		af_known.clear();
+	const tuned = (current_freq / 1e6).toFixed(1);
+		// tuned away from the programme, by dragging say
+	if (state.pi == null && af_known.size && !af_known.has(tuned))
+		af_known.clear();
+		// the frequency it was found on too, to hop back
+	if (state.pi != null && state.af.length) {
+		state.af.forEach(f => af_known.add(f));
+		af_known.add(tuned);
+	}
+	const list = [...af_known].sort((a, b) => a - b);
+		// rebuilt only on a change, so a click in progress does not get lost
+	const key = tuned + " " + list.join(" ");
+	if (key == af_shown)
+		return;
+	af_shown = key;
+	const box = document.getElementById("rds-af");
+	box.replaceChildren();
+	if (!list.length)
+		return;
+	box.append("also on");
+	for (const f of list) {
+		const button = document.createElement("button");
+		button.textContent = f;
+		button.disabled = f == tuned;
+		button.onclick = () => send("tune", Math.round(f * 10) * 100000);
+		box.append(button);
+	}
+	box.append("MHz");
 }
 
 // the RDS log: every group, as lines of text, and how often each type came since the last tuning
