@@ -14,6 +14,10 @@
 #rds-ps { font-family: monospace; font-size: 1.4em; font-weight: bold; white-space: pre; min-width: 8ch; }
 #rds-rt { flex: 1 1 24em; }
 #rds-info { font-size: smaller; }
+#rds-more { flex: 1 1 100%; font-size: smaller; }
+#rds-more:empty { display: none; }
+#rds-log { max-height: 30em; overflow: auto; margin: 0.5em 0 0; font-size: smaller; }
+#rds-counts { font-size: smaller; }
 .level { min-width: 3.5em; }
 #no-webusb { color: #c00000; }
 footer { margin-top: 2em; font-size: smaller; }
@@ -49,6 +53,7 @@ on a computer or an Android device.
 <span id="rds-ps" title="the name of the station"></span>
 <span id="rds-rt" title="RadioText"></span>
 <span id="rds-info"></span>
+<span id="rds-more"></span>
 </fieldset>
 <fieldset>
 <legend>Gain</legend>
@@ -116,6 +121,15 @@ The bar is their correlation, from &minus;1 to +1</figcaption>
 the pilot at 19 kHz, L&minus;R around 38 kHz and RDS at 57 kHz. 100 dB below the multiplex top, 0 dB is a tone at full deviation</figcaption>
 </figure>
 </div>
+<fieldset id="rds-groups">
+<legend>RDS log</legend>
+<label title="show each group only the first time it arrives"><input type="checkbox" id="rds-new" autocomplete="off" onchange="show_log()" checked>new only</label>
+<label title="stop scrolling, but keep recording"><input type="checkbox" id="rds-pause" autocomplete="off" onchange="show_log()">pause</label>
+<button onclick="clear_log()">clear</button>
+<button onclick="save_log()" title="everything recorded, as text">save</button>
+<span id="rds-counts"></span>
+<pre id="rds-log" title="every group the station sends: time, group type, the blocks A to D in hex, with * for a corrected block and ---- for a missing one, and what they say"></pre>
+</fieldset>
 <footer>
 <p>
 Source code: <a href="https://github.com/aicodix/webfm">https://github.com/aicodix/webfm</a><br />
@@ -174,6 +188,9 @@ function on_message(e) {
 		break;
 	case "rds":
 		show_rds(msg.value);
+		break;
+	case "rds_log":
+		msg.value.forEach(add_log);
 		break;
 	case "width":
 		document.getElementById("width").textContent = msg.value < 0 ? "mono" : msg.value + "% stereo";
@@ -284,13 +301,119 @@ function show_rds(state) {
 		parts.push(state.ta ? "traffic now" : "traffic");
 	if (state.time) {
 		const local = new Date(state.time.utc + state.time.offset * 60000);
-		const two = x => String(x).padStart(2, "0");
 		const hours = state.time.offset / 60;
 		parts.push(two(local.getUTCHours()) + ":" + two(local.getUTCMinutes()) +
 			" UTC" + (hours < 0 ? "\u2212" : "+") + Math.abs(hours));
 	}
 	parts.push(state.synced ? state.ok + "% blocks" : "lost");
 	info.textContent = parts.join(" \u00b7 ");
+	const more = [];
+	if (state.running) {
+		const artist = state.tags.find(t => t.name == "artist"), title = state.tags.find(t => t.name == "title");
+		if (artist || title)
+			more.push("now: " + [artist, title].filter(t => t).map(t => t.text).join(" \u2013 "));
+	}
+	for (const tag of state.tags)
+		if (tag.name != "artist" && tag.name != "title" || !state.running)
+			more.push(tag.name + ": " + tag.text);
+	if (state.lps)
+		more.push("long name: " + state.lps);
+	if (state.ptyn)
+		more.push("programme type name: " + state.ptyn);
+	if (state.ms)
+		more.push(state.ms);
+	if (state.stereo != null)
+		more.push(state.stereo ? "sent as stereo" : "sent as mono");
+	if (state.ecc != null)
+		more.push("country code " + state.ecc.toString(16).toUpperCase().padStart(2, "0"));
+	if (state.af.length)
+		more.push("also on " + state.af.join(", ") + " MHz");
+	for (const other of state.others)
+		more.push("other network " + other.pi.toString(16).toUpperCase().padStart(4, "0") + (other.ps ? " " + other.ps.trim() : ""));
+	if (state.apps.length)
+		more.push("applications: " + state.apps.join(", "));
+	document.getElementById("rds-more").textContent = more.join(" \u00b7 ");
+}
+
+// the RDS log: every group, as lines of text, and how often each type came since the last tuning
+const log_lines = [];
+const log_seen = new Set();
+var log_counts = new Map();
+var log_timer;
+
+function two(x, n = 2) {
+	return String(x).padStart(n, "0");
+}
+
+function add_log(entry) {
+	const now = new Date();
+	const time = two(now.getHours()) + ":" + two(now.getMinutes()) + ":" + two(now.getSeconds()) + "." + two(now.getMilliseconds(), 3);
+	let line, fresh = true;
+	if (entry.event) {
+		const what = {
+			reset: "tuned to " + ((entry.freq || current_freq) / 1e6).toFixed(3) + " MHz",
+			synced: "synced",
+			lost: "lost sync"
+		}[entry.event];
+		line = time + "  \u2500\u2500 " + what;
+		if (entry.event == "reset") {
+			log_counts = new Map();
+			log_seen.clear();
+				// one line while dragging the spectrum
+			const last = log_lines[log_lines.length - 1];
+			if (last && last.reset)
+				log_lines.pop();
+		}
+	} else {
+		const blocks = entry.blocks.map((b, i) => entry.valid[i] ? b.toString(16).toUpperCase().padStart(4, "0") + (entry.valid[i] == 1 ? "*" : " ") : "---- ").join("");
+		const name = entry.name || "??";
+		const body = name.padEnd(4) + blocks + " " + entry.notes.join(" \u00b7 ");
+		fresh = !log_seen.has(body);
+		log_seen.add(body);
+		line = time + "  " + body;
+		if (entry.name)
+			log_counts.set(name, (log_counts.get(name) || 0) + 1);
+	}
+	log_lines.push({ text: line, fresh: fresh, reset: entry.event == "reset" });
+	if (log_lines.length > 100000)
+		log_lines.splice(0, 10000);
+	if (!log_timer)
+		log_timer = setTimeout(show_log, 250);
+}
+
+function show_log() {
+	log_timer = undefined;
+	const order = name => parseInt(name) * 2 + (name.endsWith("B") ? 1 : 0);
+	document.getElementById("rds-counts").textContent = [...log_counts].sort((a, b) => order(a[0]) - order(b[0]))
+		.map(([name, n]) => name + " " + n).join(" \u00b7 ");
+	if (document.getElementById("rds-pause").checked)
+		return;
+	const fresh_only = document.getElementById("rds-new").checked;
+	const shown = [];
+	for (let i = log_lines.length - 1; i >= 0 && shown.length < 500; --i)
+		if (!fresh_only || log_lines[i].fresh)
+			shown.push(log_lines[i].text);
+	const pre = document.getElementById("rds-log");
+	const bottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+	pre.textContent = shown.reverse().join("\n");
+	if (bottom)
+		pre.scrollTop = pre.scrollHeight;
+}
+
+function clear_log() {
+	log_lines.length = 0;
+	log_seen.clear();
+	log_counts = new Map();
+	show_log();
+}
+
+function save_log() {
+	const blob = new Blob([log_lines.map(l => l.text).join("\n") + "\n"], { type: "text/plain" });
+	const link = document.createElement("a");
+	link.href = URL.createObjectURL(blob);
+	link.download = "rds-log.txt";
+	link.click();
+	setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 function change_type(v) {

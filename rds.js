@@ -4,7 +4,7 @@ RDS decoder: block sync, error correction and groups, from the bits of the modul
 Copyright 2026 Ahmet Inan <inan@aicodix.de>
 */
 
-function RDS(update) {
+function RDS(update, log) {
 
 	// the generator polynomial of the shortened cyclic code, x^10+x^8+x^7+x^5+x^4+x^3+1
 	const POLY = 0x5B9;
@@ -62,6 +62,14 @@ function RDS(update) {
 	// a character from a corrected block counts once it arrives the same way again
 	var ps_maybe, rt_maybe;
 	var ps, ps_seen, rt, rt_ab, rt_seen;
+	var ptyn, ptyn_maybe, ptyn_ab, ptyn_seen;
+	var lps, lps_seen;
+	// the applications that announced their group in 3A, by group number, A as 2*type, B as 2*type+1
+	var oda;
+	// RT+: the tags for the current RadioText
+	var rtp;
+	// the other networks of EON, by their PI
+	var eon;
 	var state;
 
 	function reset() {
@@ -78,12 +86,148 @@ function RDS(update) {
 		rt = new Array(64).fill(" ");
 		rt_ab = -1;
 		rt_seen = 0;
-		state = { synced: false, ok: 0, pi: null, ps: "", rt: "", pty: null, tp: false, ta: false, ms: null, time: null };
-		update(Object.assign({}, state));
+		ptyn = new Array(8).fill(" ");
+		ptyn_maybe = new Array(8).fill(null);
+		ptyn_ab = -1;
+		ptyn_seen = 0;
+		lps = new Uint8Array(32);
+		lps_seen = 0;
+		oda = new Map();
+		rtp = [];
+		eon = new Map();
+		state = { synced: false, ok: 0, pi: null, ps: "", rt: "", pty: null, tp: false, ta: false, ms: null, time: null,
+			af: [], ptyn: "", lps: "", ecc: null, lang: null, stereo: null, apps: [], tags: [], running: false, others: [] };
+		changed();
+		if (log)
+			log({ event: "reset" });
 	}
 
 	function changed() {
-		update(Object.assign({}, state));
+		update(JSON.parse(JSON.stringify(state)));
+	}
+
+	function hex(x) {
+		return x.toString(16).toUpperCase().padStart(4, "0");
+	}
+
+	function quote(codes) {
+		return '"' + codes.map(c => c == 0x0D ? "\\r" : char(c)).join("") + '"';
+	}
+
+	// the AF codes from 1 to 204 are 87.6 to 107.9 MHz
+	function frequency(code) {
+		return (87.5 + code / 10).toFixed(1);
+	}
+
+	// the list only from clean blocks, for a corrected one might add a frequency that is not there
+	function alternatives(c, clean, notes) {
+		const one = c >> 8, two = c & 255, said = [];
+		for (const code of [one, two]) {
+			if (code >= 1 && code <= 204) {
+				const f = frequency(code);
+				said.push(f);
+				if (clean && !state.af.includes(f))
+					state.af.push(f);
+			} else if (code >= 224 && code <= 249) {
+				said.push((code - 224) + " follow");
+			} else if (code == 250) {
+				said.push("LF/MF next");
+				break;
+			}
+		}
+		state.af.sort((a, b) => a - b);
+		if (said.length)
+			notes.push("AF " + said.join(" "));
+	}
+
+	// the applications of ODA that I know, by their AID
+	const APPS = new Map([
+		[0x4BD7, "RadioText Plus"], [0x4BD8, "RadioText Plus for eRT"], [0x6552, "enhanced RadioText"],
+		[0xCD46, "traffic messages (TMC)"], [0xCD47, "traffic messages (TMC)"], [0x0093, "DAB cross-referencing"]]);
+	// what the groups without an application carry
+	const GROUPS = new Map([
+		["5A", "transparent data"], ["5B", "transparent data"], ["6A", "in-house data"], ["6B", "in-house data"],
+		["7A", "radio paging"], ["9A", "emergency warning"], ["13A", "enhanced paging"], ["15B", "fast basic tuning"]]);
+	// the content types of RT+
+	const TAGS = ["dummy", "title", "album", "track number", "artist", "composition", "movement", "conductor",
+		"composer", "band", "comment", "genre", "news", "local news", "stock market", "sport", "lottery",
+		"horoscope", "daily diversion", "health", "event", "scene", "cinema", "stupidity machine", "date and time",
+		"weather", "traffic", "alarm", "advertisement", "URL", "other info", "short station name",
+		"long station name", "programme now", "programme next", "programme part", "host", "editorial staff",
+		"frequency", "homepage", "subchannel", "hotline phone", "studio phone", "other phone", "studio SMS",
+		"other SMS", "hotline email", "studio email", "other email", "other MMS", "chat", "chat centre",
+		"vote question", "vote centre", "reserved", "reserved", "private", "private", "private", "place",
+		"appointment", "identifier", "purchase", "get data"];
+
+	// the RT+ tags with their part of the RadioText, once it arrived
+	function tagged() {
+		state.tags = [];
+		for (const [type, start, length] of rtp) {
+			if (!type || start + length >= state.rt.length + 1)
+				continue;
+			const text = state.rt.substr(start, length + 1).trim();
+			if (text)
+				state.tags.push({ type: type, name: TAGS[type], text: text });
+		}
+	}
+
+	function radiotext_plus(b, c, d, clean, notes) {
+		const tags = [
+			[((b & 7) << 3) | (c >> 13), (c >> 7) & 63, (c >> 1) & 63],
+			[((c & 1) << 5) | (d >> 11), (d >> 5) & 63, d & 31]];
+		if (clean) {
+			state.running = !!(b & 8);
+			rtp = tags;
+		}
+		for (const [type, start, length] of tags)
+			if (type)
+				notes.push(TAGS[type] + " at " + start + "+" + (length + 1));
+		notes.push(b & 8 ? "item running" : "no item running");
+		notes.push("toggle " + ((b >> 4) & 1));
+		tagged();
+	}
+
+	function other_network(b, c, d, version, clean, notes) {
+		const pi = d;
+		notes.push("other network PI " + hex(pi));
+		// only clean groups count, for a corrected one might make up a network
+		if (!clean)
+			return;
+		if (!eon.has(pi))
+			eon.set(pi, { pi: pi, ps: new Array(8).fill(" "), seen: 0 });
+		const other = eon.get(pi);
+		if (version) {
+			notes.push(b & 16 ? "traffic" : "no traffic");
+			notes.push(b & 8 ? "traffic now" : "no traffic now");
+			return;
+		}
+		const variant = b & 15;
+		if (variant < 4) {
+			other.ps[2 * variant] = char(c >> 8);
+			other.ps[2 * variant + 1] = char(c & 255);
+			other.seen |= 1 << variant;
+			notes.push("name " + variant + " " + quote([c >> 8, c & 255]));
+		} else if (variant == 4) {
+			const said = [];
+			for (const code of [c >> 8, c & 255])
+				if (code >= 1 && code <= 204)
+					said.push(frequency(code));
+				else if (code >= 224 && code <= 249)
+					said.push((code - 224) + " follow");
+			notes.push("AF " + said.join(" "));
+		} else if (variant <= 8) {
+			notes.push("mapped " + ((c >> 8) >= 1 && (c >> 8) <= 204 ? frequency(c >> 8) : c >> 8) +
+				" to " + ((c & 255) >= 1 && (c & 255) <= 204 ? frequency(c & 255) : c & 255));
+		} else if (variant == 12) {
+			notes.push("linkage " + hex(c));
+		} else if (variant == 13) {
+			notes.push("PTY " + (c >> 11) + (c & 1 ? " · traffic now" : ""));
+		} else if (variant == 14) {
+			notes.push("PIN " + hex(c));
+		} else {
+			notes.push("variant " + variant + " " + hex(c));
+		}
+		state.others = [...eon.values()].map(o => ({ pi: o.pi, ps: o.seen == 15 ? o.ps.join("") : "" }));
 	}
 
 	function block_type(word) {
@@ -111,26 +255,66 @@ function RDS(update) {
 
 	// valid: 0 for a block not received, 1 for a corrected one, 2 for a clean one
 	function parse() {
-		if (!valid[1])
+		const entry = { blocks: group.slice(), valid: valid.slice(), name: "", notes: [] };
+		if (!valid[1]) {
+			if (log)
+				log(entry);
 			return;
+		}
+		const notes = entry.notes;
 		const b = group[1];
 		const type = b >> 12, version = (b >> 11) & 1;
-		state.tp = !!(b & 0x400);
-		state.pty = (b >> 5) & 31;
+		const name = type + (version ? "B" : "A");
+		entry.name = name;
+		const clean = valid[1] == 2;
+			// the flags of block B only from a clean one, for they come with every group
+		if (clean) {
+			state.tp = !!(b & 0x400);
+			state.pty = (b >> 5) & 31;
+		}
 		if (valid[0] == 2)
 			state.pi = group[0];
 		else if (version && valid[2] == 2)
 			state.pi = group[2];
+		const app = oda.get(2 * type + version);
 		if (type == 0 && valid[3]) {
 			const addr = b & 3;
-			state.ta = !!(b & 0x10);
-			state.ms = (b & 8) ? "music" : "speech";
+			if (clean) {
+				state.ta = !!(b & 0x10);
+				state.ms = (b & 8) ? "music" : "speech";
+			}
 			put(ps, ps_maybe, 2 * addr, group[3] >> 8, valid[3] == 2);
 			put(ps, ps_maybe, 2 * addr + 1, group[3] & 255, valid[3] == 2);
 			ps_seen |= 1 << addr;
 				// the name once all four parts arrived
 			if (ps_seen == 15)
 				state.ps = ps.join("");
+			notes.push("name " + addr + " " + quote([group[3] >> 8, group[3] & 255]));
+			notes.push(b & 0x10 ? "traffic now" : "no traffic now");
+			notes.push(b & 8 ? "music" : "speech");
+				// the decoder identification, one bit with each part, d3 first and stereo as d0 last
+			const di = ["stereo", "artificial head", "compressed", "dynamic PTY"][3 - addr];
+			notes.push(di + " " + (b & 4 ? "yes" : "no"));
+			if (addr == 3 && clean)
+				state.stereo = !!(b & 4);
+			if (!version && valid[2])
+				alternatives(group[2], valid[2] == 2, notes);
+		} else if (type == 1 && !version && valid[2]) {
+			const variant = (group[2] >> 12) & 7;
+			if (variant == 0) {
+				if (valid[2] == 2)
+					state.ecc = group[2] & 255;
+				notes.push("country code " + (group[2] & 255).toString(16).toUpperCase().padStart(2, "0"));
+			} else if (variant == 3) {
+				if (valid[2] == 2)
+					state.lang = group[2] & 0xFFF;
+				notes.push("language " + (group[2] & 0xFFF).toString(16).toUpperCase());
+			} else {
+				notes.push("variant " + variant + " " + hex(group[2] & 0xFFF));
+			}
+			if (valid[3] && group[3])
+				notes.push("programme item " + (group[3] >> 11) + ". " + ((group[3] >> 6) & 31) + ":" +
+					String(group[3] & 63).padStart(2, "0"));
 		} else if (type == 2) {
 			const ab = (b >> 4) & 1, addr = b & 15;
 			if (ab != rt_ab) {
@@ -146,11 +330,14 @@ function RDS(update) {
 				put(rt, rt_maybe, 4 * addr + 2, group[3] >> 8, valid[3] == 2);
 				put(rt, rt_maybe, 4 * addr + 3, group[3] & 255, valid[3] == 2);
 				rt_seen |= 1 << addr;
+				notes.push("text " + 4 * addr + " " + quote([group[2] >> 8, group[2] & 255, group[3] >> 8, group[3] & 255]));
 			} else if (version && valid[3]) {
 				put(rt, rt_maybe, 2 * addr, group[3] >> 8, valid[3] == 2);
 				put(rt, rt_maybe, 2 * addr + 1, group[3] & 255, valid[3] == 2);
 				rt_seen |= 1 << addr;
+				notes.push("text " + 2 * addr + " " + quote([group[3] >> 8, group[3] & 255]));
 			}
+			notes.push("A/B " + "AB"[ab]);
 				// the text up to its end or the first part not seen yet
 			let text = "";
 			for (let i = 0; i < 64; ++i) {
@@ -159,14 +346,67 @@ function RDS(update) {
 				text += rt[i];
 			}
 			state.rt = text.trimEnd();
+			tagged();
+		} else if (type == 3 && !version && valid[2] && valid[3]) {
+			const target = b & 31;
+			const target_name = (target >> 1) + (target & 1 ? "B" : "A");
+			const aid = group[3];
+			const what = APPS.get(aid) || "application " + hex(aid);
+			if (valid[1] == 2 && valid[3] == 2 && target) {
+				oda.set(target, aid);
+				state.apps = [...new Set([...oda.values()].map(a => APPS.get(a) || "AID " + hex(a)))];
+			}
+			notes.push(what + (target ? " in group " + target_name : " in 3A only") + ", message " + hex(group[2]));
 		} else if (type == 4 && !version && valid[1] == 2 && valid[2] == 2 && valid[3] == 2) {
 			const mjd = ((b & 3) << 15) | (group[2] >> 1);
 			const hour = ((group[2] & 1) << 4) | (group[3] >> 12);
 			const minute = (group[3] >> 6) & 63;
 			const offset = (group[3] & 31) * (group[3] & 32 ? -30 : 30);
-			if (hour < 24 && minute < 60)
+			if (hour < 24 && minute < 60) {
 				state.time = { utc: Date.UTC(1858, 10, 17) + mjd * 86400000 + (hour * 60 + minute) * 60000, offset: offset };
+				notes.push("clock " + new Date(state.time.utc).toISOString().slice(0, 16).replace("T", " ") +
+					" UTC, local " + (offset < 0 ? "\u2212" : "+") + Math.abs(offset / 60) + " h");
+			}
+		} else if (type == 10 && !version && valid[2] && valid[3]) {
+			const ab = (b >> 4) & 1, addr = b & 1;
+			if (ab != ptyn_ab) {
+				ptyn.fill(" ");
+				ptyn_maybe.fill(null);
+				ptyn_seen = 0;
+				ptyn_ab = ab;
+			}
+			const codes = [group[2] >> 8, group[2] & 255, group[3] >> 8, group[3] & 255];
+			codes.forEach((code, i) => put(ptyn, ptyn_maybe, 4 * addr + i, code, valid[i < 2 ? 2 : 3] == 2));
+			ptyn_seen |= 1 << addr;
+			if (ptyn_seen == 3)
+				state.ptyn = ptyn.join("").trim();
+			notes.push("programme type name " + addr + " " + quote(codes));
+		} else if (type == 14 && valid[3]) {
+			other_network(b, group[2], group[3], version, valid[1] == 2 && valid[2] == 2 && valid[3] == 2, notes);
+		} else if (type == 15 && !version && !app && valid[2] && valid[3]) {
+				// the long name, 32 bytes of UTF-8, only from clean blocks
+			const addr = b & 7;
+			const bytes = [group[2] >> 8, group[2] & 255, group[3] >> 8, group[3] & 255];
+			if (valid[2] == 2 && valid[3] == 2) {
+				lps.set(bytes, 4 * addr);
+				lps_seen |= 1 << addr;
+				let end = lps.indexOf(0x0D);
+				if (end < 0)
+					end = 32;
+				if ((lps_seen & ((1 << Math.ceil(end / 4)) - 1)) == (1 << Math.ceil(end / 4)) - 1)
+					state.lps = new TextDecoder().decode(lps.subarray(0, end)).trim();
+			}
+			notes.push("long name " + 4 * addr + " " + bytes.map(x => x.toString(16).toUpperCase().padStart(2, "0")).join(" "));
 		}
+		if (app) {
+			notes.push(APPS.get(app) || "application " + hex(app));
+			if (app == 0x4BD7 && valid[2] && valid[3])
+				radiotext_plus(b, group[2], group[3], valid[1] == 2 && valid[2] == 2 && valid[3] == 2, notes);
+		} else if (GROUPS.has(name)) {
+			notes.push(GROUPS.get(name));
+		}
+		if (log)
+			log(entry);
 		changed();
 	}
 
@@ -192,6 +432,8 @@ function RDS(update) {
 				synced = true;
 				history = [];
 				state.synced = true;
+				if (log)
+					log({ event: "synced" });
 				valid.fill(0);
 				block(type, word >>> 10, true);
 				expected = NEXT[type];
@@ -225,13 +467,18 @@ function RDS(update) {
 		const bad = count(type >= 0);
 		if (type >= 0)
 			block(type, data, clean);
-		else if (POSITION[expected] == 3)
+		else if (POSITION[expected] == 3) {
+			if (valid.some(v => v))
+				parse();
 			valid.fill(0);
+		}
 		expected = type >= 0 ? NEXT[type] : NEXT[expected];
 		if (bad > 20) {
 				// lost: start looking for the blocks again
 			synced = false;
 			state.synced = false;
+			if (log)
+				log({ event: "lost" });
 			bits = 0;
 			changed();
 		}

@@ -21,7 +21,13 @@ var rtl, device;
 var connected = false;
 var session = 0;
 var width_count = 0;
-const rds = RDS(state => post("rds", state));
+const rds_log = [];
+const rds = RDS(state => post("rds", state), entry => rds_log.push(entry.event == "reset" ? { event: "reset", freq: current_freq } : entry));
+
+function flush_rds_log() {
+	if (rds_log.length)
+		post("rds_log", rds_log.splice(0));
+}
 var current_freq = 106400000;
 	// the frequency the RF spectrum shows, moved in steps of its bins
 var spectrum_freq;
@@ -102,6 +108,7 @@ function feed(id) {
 				for (let i = 0; i < count; ++i)
 					rds.bit(bits[i]);
 				wasm.rds_clear();
+				flush_rds_log();
 			}
 		} catch (e) {
 			handle_error(e);
@@ -165,6 +172,7 @@ function stop(text) {
 	++session;
 	freq_next = gain_next = undefined;
 	rds.reset();
+	flush_rds_log();
 	post("connected", false);
 	update_status(text);
 }
@@ -192,6 +200,7 @@ function tune(freq) {
 		return;
 		// maybe another station
 	rds.reset();
+	flush_rds_log();
 	if (freq_busy) {
 		freq_next = freq;
 		return;
