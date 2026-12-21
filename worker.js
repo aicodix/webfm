@@ -4,7 +4,10 @@ Radio worker: owns the dongle, the WebAssembly module and the canvases
 Copyright 2019 Ahmet Inan <inan@aicodix.de>
 */
 
-importScripts("e4000.js", "r820t.js", "rtl2832u.js");
+	// load the files the page fingerprinted, not older ones from the cache
+const version = location.search;
+
+importScripts("e4000.js" + version, "r820t.js" + version, "rtl2832u.js" + version);
 
 const sample_rate = 2400000;
 const transfers = 10;
@@ -35,7 +38,7 @@ function handle_error(e) {
 }
 
 	// revalidate, as an old cached module would not match this worker
-const ready = WebAssembly.instantiateStreaming(fetch("webfm.wasm", {cache: "no-cache"}))
+const ready = WebAssembly.instantiateStreaming(fetch("webfm.wasm" + version, {cache: "no-cache"}))
 	.then(obj => {
 		wasm = obj.instance.exports;
 		if (typeof wasm.output_count != "function")

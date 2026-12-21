@@ -68,7 +68,8 @@ on a computer or an Android device.
 Source code: <a href="https://github.com/aicodix/webfm">https://github.com/aicodix/webfm</a><br />
 This code is released under the <a href="https://landley.net/toybox/license.html">"zero clause" BSD license</a>.<br />
 DISCLAIMER: This software is provided "as is", without warranty of any kind.
-Use it at your own risk.
+Use it at your own risk.<br />
+Version: <span id="version" title="a fingerprint of the files the page runs from: in a checkout, node version.mjs prints the same and, given a fingerprint, the commits that have it">working it out</span>
 </p>
 </footer>
 <script>
@@ -84,10 +85,15 @@ const filters = [
 	{ vendorId: 0x0bda, productId: 0x2838 },
 ];
 
-const radio = new Worker("worker.js");
+var radio;
+const queue = [];
 
+	// until the worker runs, keep the messages for it
 function send(type, value, transfer) {
-	radio.postMessage({type: type, value: value}, transfer || []);
+	if (radio)
+		radio.postMessage({type: type, value: value}, transfer || []);
+	else
+		queue.push([type, value, transfer]);
 }
 
 function update_status(e) {
@@ -99,7 +105,7 @@ function handle_error(e) {
 	update_status(e);
 }
 
-radio.onmessage = e => {
+function on_message(e) {
 	const msg = e.data;
 	switch (msg.type) {
 	case "status":
@@ -122,7 +128,7 @@ radio.onmessage = e => {
 		document.getElementById("gain-auto").disabled = !connected;
 		break;
 	}
-};
+}
 
 const context = new AudioContext();
 const channel = new MessageChannel();
@@ -146,7 +152,25 @@ send("init", {
 send("type", Number(document.getElementById("type").value));
 send("region", Number(document.getElementById("region").value));
 
-context.audioWorklet.addModule("audio.js")
+	// start with the fingerprint in the URLs, so the files match what it names
+function start(version) {
+	document.getElementById("version").textContent = version;
+	const suffix = "?v=" + version;
+	radio = new Worker("worker.js" + suffix);
+	radio.onmessage = on_message;
+	queue.splice(0).forEach(([type, value, transfer]) => send(type, value, transfer));
+	start_audio_output(suffix);
+}
+
+import("./version.js")
+	.then(version => version.running())
+	.then(start, error => {
+		console.error(String(error));
+		start("unknown: " + error.message);
+	});
+
+function start_audio_output(suffix) {
+context.audioWorklet.addModule("audio.js" + suffix)
 	.then(() => {
 		const node = new AudioWorkletNode(context, "radio-output", {
 			numberOfInputs: 0,
@@ -156,6 +180,7 @@ context.audioWorklet.addModule("audio.js")
 		node.connect(context.destination);
 	})
 	.catch(handle_error);
+}
 
 function change_type(v) {
 	send("type", Number(v));

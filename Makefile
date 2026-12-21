@@ -12,3 +12,8 @@ CXXFLAGS += -I$(DSP)
 
 webfm.wasm: webfm.cc webfm.hh quirks.hh
 	clang++ $(CXXFLAGS) $(LDFLAGS) -o webfm.wasm webfm.cc
+
+.PHONY: check
+
+check:
+	node check_version.mjs

@@ -28,6 +28,17 @@ are exported to JavaScript. To read the generated code, build
 wasm2wat webfm.wasm
 ```
 
+## Version
+
+The footer shows a fingerprint of the files the page runs from, as GitHub
+Pages serves the files without a build step. In a checkout:
+
+```
+node version.mjs            # the fingerprint of the files as they are here
+node version.mjs 3f9a1c2b   # the commits whose files have that fingerprint
+make check                  # checks version.js against version.mjs
+```
+
 ## Structure
 
 - `index.html`: the controls, nothing else runs on the page itself
@@ -35,6 +46,7 @@ wasm2wat webfm.wasm
 - `audio.js`: an audio worklet that plays the samples and follows the clock
   drift between the dongle and the sound card
 - `e4000.js`, `r820t.js`, `rtl2832u.js`: tuner and USB drivers
+- `version.js`, `blake2s.js`: the fingerprint shown in the footer
 
 They only talk through messages, so no `SharedArrayBuffer` and no special
 HTTP headers are needed.
