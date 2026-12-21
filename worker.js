@@ -212,6 +212,12 @@ var agc_peak = 0;
 var agc_quiet = 0;
 var agc_hold = 0;
 const agc_limit = 115;
+	// the gain table is only a guess for the real tuner: a gain that clipped
+	// stays out of reach for a while, longer each time it clips again
+var agc_ceiling = Infinity;
+var agc_until = 0;
+var agc_backoff = 10000;
+var agc_last_clip = -Infinity;
 
 function measure() {
 	if (agc_hold > 0) {
@@ -233,14 +239,25 @@ function measure() {
 		return;
 	const samples = agc_blocks * input.length;
 	let index = agc_index;
+	const now = performance.now();
+	if (now > agc_until)
+		agc_ceiling = Infinity;
 	if (agc_clips > samples * 1e-4) {
+			// clipping again soon after the last time means the guess is still wrong
+		if (now - agc_last_clip < 2 * agc_backoff)
+			agc_backoff = Math.min(2 * agc_backoff, 80000);
+		else
+			agc_backoff = 10000;
+		agc_last_clip = now;
+		agc_ceiling = agc_index - 1;
+		agc_until = now + agc_backoff;
 		index -= agc_clips > samples * 1e-2 ? 3 : 1;
 		agc_quiet = 0;
 	} else {
 			// Schmitt trigger: only raise as far as the peak after
 			// the step still stays below the clipping threshold
 		let next = index;
-		while (next + 1 < gains.length && next - index < 6 &&
+		while (next + 1 < gains.length && next + 1 <= agc_ceiling && next - index < 6 &&
 			agc_peak * Math.pow(10, (gains[next + 1] - gains[index]) / 20) < agc_limit)
 			++next;
 		if (next > index && ++agc_quiet >= 2) {
@@ -267,6 +284,9 @@ function gain(index) {
 		return;
 	if (agc) {
 		agc_blocks = agc_clips = agc_peak = agc_quiet = 0;
+		agc_ceiling = Infinity;
+		agc_backoff = 10000;
+		agc_last_clip = -Infinity;
 		agc_hold = 2 * transfers;
 		post("agc", agc_index);
 		index = agc_index;
