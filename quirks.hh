@@ -29,3 +29,22 @@ static inline float nearbyint(float a) { return __builtin_nearbyintf(a); }
 static inline double nearbyint(double a) { return __builtin_nearbyint(a); }
 namespace DSP { using ::nearbyint; }
 
+#define assert(expr) do {} while (0)
+
+namespace std {
+
+// only declared, for movext.hh, so a use in the module fails at compile time
+template <typename T>
+struct numeric_limits;
+
+template <typename T>
+struct equal_to { constexpr bool operator () (const T &a, const T &b) const { return a == b; } };
+
+template <typename T>
+struct less { constexpr bool operator () (const T &a, const T &b) const { return a < b; } };
+
+template <typename T>
+struct greater { constexpr bool operator () (const T &a, const T &b) const { return a > b; } };
+
+}
+

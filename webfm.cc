@@ -15,6 +15,7 @@ Copyright 2019 Ahmet Inan <inan@aicodix.de>
 #include "normalize.hh"
 #include "calculus.hh"
 #include "window.hh"
+#include "movext.hh"
 
 typedef DSP::Complex<float> cmplx;
 
@@ -223,6 +224,26 @@ static const int STEREO_HEIGHT = 256;
 Image<int, STEREO_WIDTH, STEREO_HEIGHT> stereo;
 float corr_lr, corr_ll, corr_rr;
 
+// like robusto: the min and max of each bin over the last HOLD updates,
+// at about 73 updates per second with 2.4 MHz about 1.75 seconds
+static const int HOLD = 128;
+typedef DSP::MovMinMax<float, HOLD> Hold;
+Hold rf_hold[BINS], mpx_hold[MPX_WIDTH];
+float dB_low[BINS], dB_high[BINS], mpx_dB[MPX_WIDTH], mpx_low[MPX_WIDTH], mpx_high[MPX_WIDTH];
+
+// a line through the dB values from dB_max at the top to dB_min at the bottom
+template <typename IMAGE>
+void curve(IMAGE &image, const float *dB, float dB_min, float dB_max, int color)
+{
+	float scale = (image.height-1) / (dB_min-dB_max);
+	for (int x = 0, j0 = 0; x < image.width; ++x) {
+		int j1 = min(max(int(nearbyint(scale * (dB[x]-dB_max))), 0), image.height-1);
+		if (x)
+			image.vline(x-1, j0, x, j1, color);
+		j0 = j1;
+	}
+}
+
 int rgba(float r, float g, float b, float a)
 {
 	r = min(max(r, 0.f), 1.f);
@@ -320,15 +341,15 @@ void draw_multiplex()
 		// pilot, L-R carrier and RDS
 	for (int f = 19000; f <= 76000; f += 19000)
 		multiplex.vline(f * MPX_WIDTH / 100000, 0xff7f7f7f);
-	for (int x = 0, j0; x < MPX_WIDTH; ++x) {
-		int k = x * shown / MPX_WIDTH;
-		float dB = decibel(mpx_pwr[k] + 1e-30f);
-		float scale = (multiplex.height-1) / (dB_min-dB_max);
-		int j1 = min(max(int(nearbyint(scale * (dB-dB_max))), 0), multiplex.height-1);
-		if (x)
-			multiplex.vline(x-1, j0, x, j1, 0xff000000 | draw_color);
-		j0 = j1;
+	for (int x = 0; x < MPX_WIDTH; ++x) {
+		mpx_dB[x] = decibel(mpx_pwr[x * shown / MPX_WIDTH] + 1e-30f);
+		mpx_hold[x](mpx_dB[x]);
+		mpx_low[x] = mpx_hold[x].minimum();
+		mpx_high[x] = mpx_hold[x].maximum();
 	}
+	curve(multiplex, mpx_low, dB_min, dB_max, 0x80000000 | draw_color);
+	curve(multiplex, mpx_high, dB_min, dB_max, 0x80000000 | draw_color);
+	curve(multiplex, mpx_dB, dB_min, dB_max, 0xff000000 | draw_color);
 }
 
 void draw_stereo()
@@ -386,6 +407,7 @@ void produce_output()
 
 float dB_avg[BINS], avg_pwr[BINS], avg_max;
 
+
 void process_input()
 {
 	for (int i = 0; i < INPUT; ++i)
@@ -429,24 +451,22 @@ void process_input()
 		dB_avg[i+BINS/2] = decibel(avg_pwr[i]);
 	for (int i = (BINS+1)/2; i < BINS; ++i)
 		dB_avg[i-(BINS+1)/2] = decibel(avg_pwr[i]);
-	float tmp_min = dB_avg[0];
+	for (int b = 0; b < BINS; ++b) {
+		rf_hold[b](dB_avg[b]);
+		dB_low[b] = rf_hold[b].minimum();
+		dB_high[b] = rf_hold[b].maximum();
+	}
+	float tmp_min = dB_low[0];
 	for (int i = 1; i < BINS; ++i)
-		tmp_min = min(tmp_min, dB_avg[i]);
+		tmp_min = min(tmp_min, dB_low[i]);
 	float dB_min = max(tmp_min, -120.f);
 	avg_max = DSP::lerp(avg_max, tmp_max, avg_max < tmp_max ? 0.1f : 0.001f);
 	float dB_max = decibel(avg_max);
 	spectrum.vline(BINS/2, 0xff7f7f7f);
-	for (int b = 0, i0, j0; b < BINS; ++b) {
-		float dB = dB_avg[b];
-		float scale = (spectrum.height-1) / (dB_min-dB_max);
-		int v = nearbyint(scale * (dB-dB_max));
-		int i1 = b;
-		int j1 = min(max(v, 0), spectrum.height-1);
-		if (b)
-			spectrum.vline(i0, j0, i1, j1, 0xff000000 | draw_color);
-		i0 = i1;
-		j0 = j1;
-	}
+		// min and max dimmed, the current spectrum on top
+	curve(spectrum, dB_low, dB_min, dB_max, 0x80000000 | draw_color);
+	curve(spectrum, dB_high, dB_min, dB_max, 0x80000000 | draw_color);
+	curve(spectrum, dB_avg, dB_min, dB_max, 0xff000000 | draw_color);
 	for (int j = spectrogram.height-1; j; --j)
 		for (int i = 0; i < spectrogram.width; ++i)
 			spectrogram.pixels[spectrogram.width*j+i] = spectrogram.pixels[spectrogram.width*(j-1)+i];
