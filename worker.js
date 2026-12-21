@@ -33,9 +33,12 @@ function handle_error(e) {
 	post("status", String(e));
 }
 
-const ready = WebAssembly.instantiateStreaming(fetch("webfm.wasm"))
+	// revalidate, as an old cached module would not match this worker
+const ready = WebAssembly.instantiateStreaming(fetch("webfm.wasm", {cache: "no-cache"}))
 	.then(obj => {
 		wasm = obj.instance.exports;
+		if (typeof wasm.output_count != "function")
+			throw "Old webfm.wasm, please rebuild it";
 		wasm.__wasm_call_ctors();
 		wasm._start();
 		wasm.change_irate(sample_rate);
@@ -73,9 +76,13 @@ function feed(id) {
 	rtl.readSamples(input.length / 2).then(buf => {
 		if (id != session)
 			return;
-		input.set(new Uint8Array(buf, 0, Math.min(buf.byteLength, input.length)));
-		wasm.process_input();
-		send_audio();
+		try {
+			input.set(new Uint8Array(buf, 0, Math.min(buf.byteLength, input.length)));
+			wasm.process_input();
+			send_audio();
+		} catch (e) {
+			handle_error(e);
+		}
 		feed(id);
 	}, () => {
 		if (id == session)
@@ -200,6 +207,8 @@ function gain(index) {
 			}
 		});
 }
+
+ready.catch(handle_error);
 
 const handlers = {
 	init: init,
