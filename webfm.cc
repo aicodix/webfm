@@ -238,13 +238,13 @@ float corr_lr, corr_ll, corr_rr;
 static const int HOLD = 128;
 typedef DSP::MovMinMax<float, HOLD> Hold;
 Hold rf_hold[BINS], mpx_hold[MPX_WIDTH];
-// After tuning, the blocks still in flight are skipped, but the tuner can
-// take longer to settle, more so after a big step, and one block of the old
-// spectrum would stay in the max for all of HOLD. So the holds start over
-// and wait for HOLD_SETTLE more blocks, about half a second, before they
-// show again: while moving, only the current spectrum.
-static const int HOLD_SETTLE = 40;
-int rf_skip, hold_wait;
+// After tuning, the blocks in flight still hold the old frequency, and the
+// tuner can take longer to settle, more so after a big step, and one block of
+// the old spectrum would stay in the max for all of HOLD. So the holds start
+// over and wait HOLD_SETTLE blocks, about 0.7 seconds, before they show
+// again: while moving, only the current spectrum, as it comes.
+static const int HOLD_SETTLE = 52;
+int hold_wait;
 float dB_low[BINS], dB_high[BINS], mpx_dB[MPX_WIDTH], mpx_low[MPX_WIDTH], mpx_high[MPX_WIDTH];
 
 // a line through the dB values from dB_max at the top to dB_min at the bottom
@@ -596,18 +596,13 @@ void process_input()
 		int real(buffer[2*i+0]), imag(buffer[2*i+1]);
 		scope.pixels[scope.width*imag+real] = 0xff000000 | draw_color;
 	}
-	bool fresh = rf_skip <= 0;
-	if (fresh) {
-		for (int k = 0; k < INPUT; k += BINS) {
-			fwd(output, input + k);
-			for (int i = 0; i < BINS; ++i) {
-				float scale = 1.f / BINS;
-				float pwr = norm(scale * output[i]);
-				avg_pwr[i] = avg_pwr[i] < 0.f ? pwr : DSP::lerp(avg_pwr[i], pwr, 0.1f);
-			}
+	for (int k = 0; k < INPUT; k += BINS) {
+		fwd(output, input + k);
+		for (int i = 0; i < BINS; ++i) {
+			float scale = 1.f / BINS;
+			float pwr = norm(scale * output[i]);
+			avg_pwr[i] = avg_pwr[i] < 0.f ? pwr : DSP::lerp(avg_pwr[i], pwr, 0.1f);
 		}
-	} else {
-		--rf_skip;
 	}
 	for (int i = 0; i < (BINS+1)/2; ++i)
 		dB_avg[i+BINS/2] = power_dB(avg_pwr[i]);
@@ -616,7 +611,7 @@ void process_input()
 	bool settled = hold_wait <= 0;
 	for (int b = 0; b < BINS && settled; ++b) {
 		bool data = dB_avg[b] > NO_DATA;
-		if (fresh && data)
+		if (data)
 			rf_hold[b](dB_avg[b]);
 		dB_low[b] = data ? rf_hold[b].minimum() : NO_DATA;
 		dB_high[b] = data ? rf_hold[b].maximum() : NO_DATA;
@@ -647,29 +642,15 @@ void process_input()
 	}
 }
 
-// after tuning by bins of the RF spectrum, move its average along, start the holds
-// over, and skip the next blocks, as they still hold samples of the old frequency
-void shift_spectrum(int bins, int skip)
+// after tuning: the holds start over, and the stereo blend, maybe for another station
+void tuned()
 {
-	rf_skip = skip;
-	hold_wait = skip + HOLD_SETTLE;
+	hold_wait = HOLD_SETTLE;
 	for (Hold &hold: rf_hold)
 		hold = Hold();
 	for (Hold &hold: mpx_hold)
 		hold = Hold();
-		// tuned, maybe to another station
 	blend_restart();
-	if (!bins)
-		return;
-	bins = min(max(bins, -BINS), BINS);
-		// the average is in the order of the FFT: bin i shows at (i + BINS/2) % BINS
-	float tmp[BINS];
-	for (int b = 0; b < BINS; ++b) {
-		int src = b + bins;
-		tmp[(b + BINS/2) % BINS] = src < 0 || src >= BINS ? -1.f : avg_pwr[(src + BINS/2) % BINS];
-	}
-	for (int i = 0; i < BINS; ++i)
-		avg_pwr[i] = tmp[i];
 }
 
 void change_rf_top(int dB)

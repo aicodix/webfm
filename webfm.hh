@@ -36,7 +36,7 @@ __attribute__((visibility("default")))
 void consumed_output(int);
 
 __attribute__((visibility("default")))
-void shift_spectrum(int, int);
+void tuned();
 
 __attribute__((visibility("default")))
 void change_rf_top(int);
