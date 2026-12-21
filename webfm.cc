@@ -26,6 +26,7 @@ unsigned char buffer[2 * INPUT];
 cmplx samples[SAMPLES];
 cmplx input[INPUT];
 cmplx output[BINS];
+float dB_avg[BINS], avg_pwr[BINS];
 DSP::FastFourierTransform<BINS, cmplx, -1> fwd;
 
 bool show_rainbow = true;
@@ -241,13 +242,18 @@ int rf_offset, rf_skip;
 float dB_low[BINS], dB_high[BINS], mpx_dB[MPX_WIDTH], mpx_low[MPX_WIDTH], mpx_high[MPX_WIDTH];
 
 // a line through the dB values from dB_max at the top to dB_min at the bottom
+// no data yet, after tuning: the power is never negative, so -1 marks it
+static constexpr float NO_DATA = -1000.f;
+
+// a line through the dB values, leaving out where there is no data
 template <typename IMAGE>
 void curve(IMAGE &image, const float *dB, float dB_min, float dB_max, int color)
 {
 	float scale = (image.height-1) / (dB_min-dB_max);
-	for (int x = 0, j0 = 0; x < image.width; ++x) {
-		int j1 = min(max(int(nearbyint(scale * (dB[x]-dB_max))), 0), image.height-1);
-		if (x)
+	for (int x = 0, j0 = -1; x < image.width; ++x) {
+		int j1 = dB[x] <= NO_DATA ? -1 :
+			min(max(int(nearbyint(scale * (dB[x]-dB_max))), 0), image.height-1);
+		if (x && j0 >= 0 && j1 >= 0)
 			image.vline(x-1, j0, x, j1, color);
 		j0 = j1;
 	}
@@ -294,6 +300,8 @@ void _start()
 		mpx_window[i] = hann(i, MPX_BINS);
 	for (int i = 0; i < BINS; ++i)
 		spectrogram.vline(i, rainbow((float)i/BINS));
+	for (int i = 0; i < BINS; ++i)
+		avg_pwr[i] = -1.f;
 }
 
 cmplx convert(unsigned char *inp)
@@ -316,6 +324,11 @@ float decibel(float power)
 {
 	// 10*l(2)/l(10)
 	return 3.010299956639812f * DSP::log2(power);
+}
+
+float power_dB(float power)
+{
+	return power < 0.f ? NO_DATA : decibel(power);
 }
 
 void plot_stereo(float l, float r)
@@ -403,7 +416,6 @@ void produce_output()
 	}
 }
 
-float dB_avg[BINS], avg_pwr[BINS];
 
 
 void process_input()
@@ -427,22 +439,23 @@ void process_input()
 			for (int i = 0; i < BINS; ++i) {
 				float scale = 1.f / BINS;
 				float pwr = norm(scale * output[i]);
-				avg_pwr[i] = DSP::lerp(avg_pwr[i], pwr, 0.1f);
+				avg_pwr[i] = avg_pwr[i] < 0.f ? pwr : DSP::lerp(avg_pwr[i], pwr, 0.1f);
 			}
 		}
 	} else {
 		--rf_skip;
 	}
 	for (int i = 0; i < (BINS+1)/2; ++i)
-		dB_avg[i+BINS/2] = decibel(avg_pwr[i]);
+		dB_avg[i+BINS/2] = power_dB(avg_pwr[i]);
 	for (int i = (BINS+1)/2; i < BINS; ++i)
-		dB_avg[i-(BINS+1)/2] = decibel(avg_pwr[i]);
+		dB_avg[i-(BINS+1)/2] = power_dB(avg_pwr[i]);
 	for (int b = 0; b < BINS; ++b) {
 		Hold &hold = rf_hold[(b + rf_offset) & (BINS - 1)];
-		if (fresh)
+		bool data = dB_avg[b] > NO_DATA;
+		if (fresh && data)
 			hold(dB_avg[b]);
-		dB_low[b] = hold.minimum();
-		dB_high[b] = hold.maximum();
+		dB_low[b] = data ? hold.minimum() : NO_DATA;
+		dB_high[b] = data ? hold.maximum() : NO_DATA;
 	}
 	float dB_max = rf_top, dB_min = rf_top - RF_SPAN;
 	spectrum.vline(BINS/2, 0xff7f7f7f);
@@ -457,7 +470,9 @@ void process_input()
 		float dB = dB_avg[b];
 		float scale = (1.f / (dB_min-dB_max));
 		float v = scale * (dB-dB_max);
-		if (show_rainbow)
+		if (dB <= NO_DATA)
+			spectrogram.pixels[b] = draw_color;
+		else if (show_rainbow)
 			spectrogram.pixels[b] = rainbow(1.f-v);
 		else
 			spectrogram.pixels[b] = alpha(1.f-v) | draw_color;
@@ -475,20 +490,17 @@ void shift_spectrum(int bins, int skip)
 		// the average is in the order of the FFT: bin i shows at (i + BINS/2) % BINS
 	float tmp[BINS];
 	for (int b = 0; b < BINS; ++b) {
-		int src = min(max(b + bins, 0), BINS - 1);
-		tmp[(b + BINS/2) % BINS] = avg_pwr[(src + BINS/2) % BINS];
+		int src = b + bins;
+		tmp[(b + BINS/2) % BINS] = src < 0 || src >= BINS ? -1.f : avg_pwr[(src + BINS/2) % BINS];
 	}
 	for (int i = 0; i < BINS; ++i)
 		avg_pwr[i] = tmp[i];
 	rf_offset = (rf_offset + bins) & (BINS - 1);
-		// the bins coming in at an edge start over, from the average
+		// the bins coming in at an edge start over, without data
 	int first = bins > 0 ? BINS - bins : 0;
 	int last = bins > 0 ? BINS : -bins;
-	for (int b = first; b < last; ++b) {
-		Hold &hold = rf_hold[(b + rf_offset) & (BINS - 1)];
-		hold = Hold();
-		hold(decibel(avg_pwr[(b + BINS/2) % BINS]));
-	}
+	for (int b = first; b < last; ++b)
+		rf_hold[(b + rf_offset) & (BINS - 1)] = Hold();
 }
 
 void change_rf_top(int dB)
