@@ -28,6 +28,17 @@ are exported to JavaScript. To read the generated code, build
 wasm2wat webfm.wasm
 ```
 
+## Structure
+
+- `index.html`: the controls, nothing else runs on the page itself
+- `worker.js`: owns the dongle, the WebAssembly module and the canvases
+- `audio.js`: an audio worklet that plays the samples and follows the clock
+  drift between the dongle and the sound card
+- `e4000.js`, `r820t.js`, `rtl2832u.js`: tuner and USB drivers
+
+They only talk through messages, so no `SharedArrayBuffer` and no special
+HTTP headers are needed.
+
 The page loads the committed `webfm.wasm`, so commit it again after changing
 `webfm.cc`.
 

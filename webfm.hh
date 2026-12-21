@@ -42,6 +42,9 @@ __attribute__((visibility("default")))
 int output_length();
 
 __attribute__((visibility("default")))
+int output_count();
+
+__attribute__((visibility("default")))
 float *output_pointer();
 
 __attribute__((visibility("default")))

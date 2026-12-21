@@ -356,9 +356,15 @@ void process_input()
 
 void consumed_output(int len)
 {
-	cur_opos = max(cur_opos - len, 0);
-	for (int i = 0; i < SAMPLES-len; ++i)
+	len = min(len, cur_opos);
+	cur_opos -= len;
+	for (int i = 0; i < cur_opos; ++i)
 		samples[i] = samples[i+len];
+}
+
+int output_count()
+{
+	return cur_opos;
 }
 
 void change_irate(int rate)

@@ -1,0 +1,222 @@
+/*
+Radio worker: owns the dongle, the WebAssembly module and the canvases
+
+Copyright 2019 Ahmet Inan <inan@aicodix.de>
+*/
+
+importScripts("e4000.js", "r820t.js", "rtl2832u.js");
+
+const sample_rate = 2400000;
+const transfers = 10;
+const filters = [
+	{ vendorId: 0x0bda, productId: 0x2832 },
+	{ vendorId: 0x0bda, productId: 0x2838 },
+];
+
+var wasm, input, audio;
+var rtl, device;
+var connected = false;
+var session = 0;
+var current_freq = 106400000;
+
+function post(type, value) {
+	postMessage({type: type, value: value});
+}
+
+function update_status(e) {
+	console.log(String(e));
+	post("status", String(e));
+}
+
+function handle_error(e) {
+	console.error(String(e));
+	post("status", String(e));
+}
+
+const ready = WebAssembly.instantiateStreaming(fetch("webfm.wasm"))
+	.then(obj => {
+		wasm = obj.instance.exports;
+		wasm.__wasm_call_ctors();
+		wasm._start();
+		wasm.change_irate(sample_rate);
+		input = new Uint8Array(wasm.memory.buffer, wasm.input_pointer(), 2 * wasm.input_length());
+	});
+
+function init(value) {
+	audio = value.port;
+	wasm.change_orate(value.rate);
+	const draws = [
+		image(value.scope, wasm.scope_pointer(), wasm.scope_width(), wasm.scope_height()),
+		image(value.spectrum, wasm.spectrum_pointer(), wasm.spectrum_width(), wasm.spectrum_height()),
+		image(value.spectrogram, wasm.spectrogram_pointer(), wasm.spectrogram_width(), wasm.spectrogram_height())
+	];
+	const frame = self.requestAnimationFrame ?
+		f => self.requestAnimationFrame(f) : f => setTimeout(f, 16);
+	const animate = () => {
+		draws.forEach(draw => draw());
+		frame(animate);
+	};
+	frame(animate);
+}
+
+function image(canvas, pointer, width, height) {
+	canvas.width = 32 + width;
+	canvas.height = 32 + height;
+	const ctx = canvas.getContext("2d");
+	const rgba = new Uint8ClampedArray(wasm.memory.buffer, pointer, 4 * width * height);
+	const img = new ImageData(rgba, width, height);
+	return () => ctx.putImageData(img, 16, 16);
+}
+
+// keep several transfers in flight, so the dongle always has a buffer to fill
+function feed(id) {
+	rtl.readSamples(input.length / 2).then(buf => {
+		if (id != session)
+			return;
+		input.set(new Uint8Array(buf, 0, Math.min(buf.byteLength, input.length)));
+		wasm.process_input();
+		send_audio();
+		feed(id);
+	}, () => {
+		if (id == session)
+			setTimeout(() => feed(id), 20);
+	});
+}
+
+function send_audio() {
+	const count = wasm.output_count();
+	if (!count)
+		return;
+	const out = new Float32Array(wasm.memory.buffer, wasm.output_pointer(), 2 * count).slice();
+	wasm.consumed_output(count);
+	if (audio)
+		audio.postMessage(out, [out.buffer]);
+}
+
+function connect(manual) {
+	if (connected)
+		return;
+	if (!navigator.usb) {
+		handle_error("WebUSB not available in workers");
+		return;
+	}
+	return navigator.usb.getDevices()
+		.then(devices => {
+			device = devices.find(d => filters.some(f =>
+				d.vendorId == f.vendorId && d.productId == f.productId));
+			if (device == undefined) {
+				if (manual)
+					handle_error("Device not found");
+				return;
+			}
+			rtl = new RTL2832U(device);
+			return rtl.powerUp()
+				.then(update_status)
+				.then(() => rtl.setSampleRate(sample_rate))
+				.then(actual => console.log("rate: " + actual))
+				.then(() => rtl.resetBuffer())
+				.then(() => {
+					connected = true;
+					post("connected", true);
+					tune(current_freq);
+					post("gains", rtl.getGains());
+					const id = ++session;
+					for (let i = 0; i < transfers; ++i)
+						feed(id);
+				});
+		})
+		.catch(handle_error);
+}
+
+function stop(text) {
+	connected = false;
+	++session;
+	freq_next = gain_next = undefined;
+	post("connected", false);
+	update_status(text);
+}
+
+function disconnect() {
+	if (!connected)
+		return;
+	stop("Disconnected");
+	return rtl.shutDown().catch(handle_error);
+}
+
+if (navigator.usb) {
+	navigator.usb.addEventListener("disconnect", e => {
+		if (connected && e.device === device)
+			stop("Dongle unplugged");
+	});
+}
+
+var freq_busy = false;
+var freq_next;
+
+function tune(freq) {
+	current_freq = freq;
+	if (!connected)
+		return;
+	if (freq_busy) {
+		freq_next = freq;
+		return;
+	}
+	freq_busy = true;
+	rtl.setCenterFrequency(freq)
+		.then(actual => {
+			current_freq = actual;
+			post("freq", actual);
+		}, handle_error)
+		.then(() => {
+			freq_busy = false;
+			if (freq_next != undefined) {
+				let next = freq_next;
+				freq_next = undefined;
+				tune(next);
+			}
+		});
+}
+
+var gain_busy = false;
+var gain_next;
+
+// negative index means auto gain
+function gain(index) {
+	if (!connected)
+		return;
+	if (gain_busy) {
+		gain_next = index;
+		return;
+	}
+	gain_busy = true;
+	(index < 0 ? rtl.setAutoGain() : rtl.setManualGain(index))
+		.catch(handle_error)
+		.then(() => {
+			gain_busy = false;
+			if (gain_next != undefined) {
+				let next = gain_next;
+				gain_next = undefined;
+				gain(next);
+			}
+		});
+}
+
+const handlers = {
+	init: init,
+	connect: connect,
+	disconnect: disconnect,
+	tune: tune,
+	gain: gain,
+	type: v => wasm.change_type(v),
+	region: v => wasm.change_region(v),
+	color: v => wasm.change_color(v),
+	rainbow: () => wasm.toggle_rainbow(),
+	phosphor: () => wasm.toggle_phosphor()
+};
+
+onmessage = e => {
+	const msg = e.data;
+	const handler = handlers[msg.type];
+	if (handler)
+		ready.then(() => handler(msg.value)).catch(handle_error);
+};

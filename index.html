@@ -14,319 +14,6 @@ footer { margin-top: 2em; font-size: smaller; }
 </style>
 </head>
 <body>
-<script src="e4000.js"></script>
-<script src="r820t.js"></script>
-<script src="rtl2832u.js"></script>
-<script>
-
-function change_region(v) {}
-function change_type(v) {}
-
-const sample_rate = 2400000;
-const freq_bins = 1024;
-const freq_spacing = sample_rate / freq_bins;
-var current_freq = 106400000;
-
-function not_connected() {
-	return Promise.reject("Not connected");
-}
-
-var read_samples = not_connected;
-var set_center_freq = not_connected;
-
-var freq_next;
-var freq_busy = false;
-
-function change_freq(freq) {
-	if (freq_busy) {
-		freq_next = freq;
-	} else {
-		freq_busy = true;
-		set_center_freq(freq)
-			.then(actual => {
-				current_freq = actual;
-				document.getElementById("actual-freq").innerHTML = actual + " Hz";
-				freq_busy = false;
-				if (freq_next != undefined) {
-					let next = freq_next;
-					freq_next = undefined;
-					change_freq(next);
-				}
-			}, e => {
-				freq_busy = false;
-				handle_error(e);
-			});
-	}
-}
-
-var gains = [];
-var gain_next = false;
-var gain_busy = false;
-
-function init_gain() {
-	let slider = document.getElementById("gain-slider");
-	let last = gains[slider.value];
-	gains = rtl.getGains();
-	slider.max = gains.length - 1;
-		// keep the gain when changing to another tuner
-	let index = gains.findIndex(e => e >= last);
-	slider.value = last == undefined ? gains.length >> 1 : index < 0 ? gains.length - 1 : index;
-	slider.disabled = false;
-	document.getElementById("gain-auto").disabled = false;
-	change_gain();
-}
-
-function change_gain() {
-	let auto = document.getElementById("gain-auto").checked;
-	let index = Number(document.getElementById("gain-slider").value);
-	document.getElementById("gain-value").textContent = auto ? "auto" : gains[index] + " dB";
-	if (gain_busy) {
-		gain_next = true;
-		return;
-	}
-	gain_busy = true;
-	(auto ? rtl.setAutoGain() : rtl.setManualGain(index))
-		.catch(handle_error)
-		.then(() => {
-			gain_busy = false;
-			if (gain_next) {
-				gain_next = false;
-				change_gain();
-			}
-		});
-}
-
-function manual_gain() {
-	document.getElementById("gain-auto").checked = false;
-	change_gain();
-}
-
-var down = false;
-var start_pos;
-var start_freq;
-
-function mouseMove(e) {
-	if (down) {
-		let dist = start_pos - e.clientX;
-		let freq = start_freq + dist * freq_spacing;
-		freq = Math.min(Math.max(freq, 88000000), 108000000);
-		if (Math.abs(freq - current_freq) > freq_spacing) {
-			change_freq(freq);
-		}
-	}
-}
-
-function mouseDown(e) {
-	start_pos = e.clientX;
-	start_freq = current_freq;
-	down = true;
-}
-
-function mouseUp(e) {
-	start_pos = undefined;
-	start_freq = undefined;
-	down = false;
-}
-
-function update_status(e) {
-	console.log(String(e));
-	document.getElementById("status-bar").innerHTML = String(e);
-}
-
-function handle_error(e) {
-	console.error(String(e));
-	document.getElementById("status-bar").innerHTML = String(e);
-}
-
-var rtl;
-
-function powerUp(device) {
-	rtl = new RTL2832U(device);
-	return rtl.powerUp()
-		.then(update_status)
-		.then(() => rtl.setSampleRate(sample_rate))
-		.then(actual => console.log("rate: " + actual))
-		.then(() => {
-			rtl.resetBuffer();
-			read_samples = rtl.readSamples;
-			set_center_freq = rtl.setCenterFrequency;
-			change_freq(current_freq);
-			init_gain();
-		});
-}
-
-const filters = [
-	{ vendorId: 0x0bda, productId: 0x2832 },
-	{ vendorId: 0x0bda, productId: 0x2838 },
-];
-
-function connect(button) {
-	navigator.usb.requestDevice({filters: filters})
-		.then(powerUp).then(() => {
-			button.innerHTML = "Disconnect";
-		}, handle_error);
-}
-
-function disconnect(button) {
-	button.innerHTML = "Connect";
-	update_status("Disconnected");
-	read_samples = not_connected;
-	set_center_freq = not_connected;
-	document.getElementById("gain-slider").disabled = true;
-	document.getElementById("gain-auto").disabled = true;
-	rtl.shutDown().catch(handle_error);
-}
-
-function leaving(event) {
-	button = document.getElementById("device-toggle");
-	if (button.innerHTML == "Connect")
-		return;
-
-	// pointless, browser not waiting for promises to finish:
-	// disconnect(button);
-
-	// so we have to annoy the user:
-	event.preventDefault();
-	event.returnValue = "Don't forget to disconnect.";
-}
-window.addEventListener('beforeunload', leaving);
-
-function toggle_device(button) {
-	if (button.innerHTML == "Connect")
-		connect(button);
-	else
-		disconnect(button);
-}
-
-const webusb = "usb" in navigator;
-
-window.addEventListener("DOMContentLoaded", () => {
-	if (webusb)
-		return;
-	document.getElementById("no-webusb").hidden = false;
-	document.getElementById("device-toggle").disabled = true;
-	update_status("WebUSB not available");
-});
-
-if (webusb) navigator.usb.getDevices()
-	.then(devices => {
-		let device;
-		filters.forEach(f => {
-			devices.forEach(d => {
-				if (device == undefined &&
-					d.vendorId == f.vendorId &&
-					d.productId == f.productId)
-						device = d;
-			});
-		});
-		if (device != undefined) {
-			return powerUp(device).then(() => {
-				let button = document.getElementById("device-toggle");
-				button.innerHTML = "Disconnect";
-			});
-		}
-	}).catch(handle_error);
-
-function toggle_rainbow() {}
-function toggle_phosphor() {}
-
-var dark_mode = false;
-function change_color(v) {}
-
-function set_dark_mode(dark) {
-	dark_mode = dark;
-	document.documentElement.style.colorScheme = dark ? "dark" : "light";
-	document.body.style.color = dark ? "white" : "black";
-	document.body.style.backgroundColor = dark ? "black" : "white";
-	change_color(dark ? 0x00ffffff : 0);
-}
-
-function toggle_background() {
-	set_dark_mode(!dark_mode);
-}
-
-const dark_scheme = window.matchMedia("(prefers-color-scheme: dark)");
-dark_scheme.addEventListener("change", e => set_dark_mode(e.matches));
-set_dark_mode(dark_scheme.matches);
-
-WebAssembly.instantiateStreaming(fetch("webfm.wasm"))
-	.then(obj => {
-		const wasm = obj.instance.exports;
-		const buffer = wasm.memory.buffer;
-		wasm.__wasm_call_ctors();
-		wasm._start();
-		wasm.change_irate(sample_rate);
-
-		change_type = wasm.change_type;
-		toggle_rainbow = wasm.toggle_rainbow;
-		toggle_phosphor = wasm.toggle_phosphor;
-		change_color = wasm.change_color;
-		set_dark_mode(dark_mode);
-
-		const length = wasm.input_length();
-		var input = new Uint8Array(buffer, wasm.input_pointer(), 2 * length);
-		function feed_input() {
-			read_samples(length).then(buf => {
-				let tmp = new Uint8Array(buf);
-				for (let i = 0; i < 2 * length; ++i)
-					input[i] = tmp[i];
-				wasm.process_input();
-				feed_input();
-			}, () => {
-				window.requestAnimationFrame(feed_input);
-			});
-		}
-		for (let i = 0; i < 10; ++i)
-			feed_input();
-
-		var scope_rgba = new Uint8ClampedArray(buffer, wasm.scope_pointer(), 4*wasm.scope_length());
-		var scope_image = new ImageData(scope_rgba, wasm.scope_width(), wasm.scope_height());
-		const scope_canvas = document.getElementById("scope");
-		scope_canvas.width = 32 + wasm.scope_width();
-		scope_canvas.height = 32 + wasm.scope_height();
-		const scope_ctx = scope_canvas.getContext("2d");
-
-		var spectrum_rgba = new Uint8ClampedArray(buffer, wasm.spectrum_pointer(), 4*wasm.spectrum_length());
-		var spectrum_image = new ImageData(spectrum_rgba, wasm.spectrum_width(), wasm.spectrum_height());
-		const spectrum_canvas = document.getElementById("spectrum");
-		spectrum_canvas.width = 32 + wasm.spectrum_width();
-		spectrum_canvas.height = 32 + wasm.spectrum_height();
-		const spectrum_ctx = spectrum_canvas.getContext("2d");
-
-		var spectrogram_rgba = new Uint8ClampedArray(buffer, wasm.spectrogram_pointer(), 4*wasm.spectrogram_length());
-		var spectrogram_image = new ImageData(spectrogram_rgba, wasm.spectrogram_width(), wasm.spectrogram_height());
-		const spectrogram_canvas = document.getElementById("spectrogram");
-		spectrogram_canvas.width = 32 + wasm.spectrogram_width();
-		spectrogram_canvas.height = 32 + wasm.spectrogram_height();
-		const spectrogram_ctx = spectrogram_canvas.getContext("2d");
-
-		var animate = timestamp => {
-			scope_ctx.putImageData(scope_image, 16, 16);
-			spectrum_ctx.putImageData(spectrum_image, 16, 16);
-			spectrogram_ctx.putImageData(spectrogram_image, 16, 16);
-			window.requestAnimationFrame(animate);
-		}
-		window.requestAnimationFrame(animate);
-
-		var context = new AudioContext();
-		var processor = context.createScriptProcessor(0, 0, 2);
-		wasm.change_orate(context.sampleRate);
-		wasm.change_region(1);
-		change_region = wasm.change_region;
-		var output = new Float32Array(buffer, wasm.output_pointer(), 2*wasm.output_length());
-		processor.onaudioprocess = e => {
-			let real = e.outputBuffer.getChannelData(0);
-			let imag = e.outputBuffer.getChannelData(1);
-			for (let i = 0; i < real.length; ++i) {
-				real[i] = output[2*i+0];
-				imag[i] = output[2*i+1];
-			}
-			wasm.consumed_output(real.length);
-		};
-		processor.connect(context.destination);
-	});
-
-</script>
 <h1>WebUSB and WebAssembly RTL-SDR Example</h1>
 <p>
 FM radio for RTL-SDR dongles with an E4000 or R820T tuner.<br />
@@ -353,12 +40,12 @@ on a computer or an Android device.
 </fieldset>
 <fieldset>
 <legend>Audio</legend>
-<select onchange="change_type(this.value)">
+<select id="type" autocomplete="off" onchange="change_type(this.value)">
 <option value="0" selected>Stereo WFM</option>
 <option value="1">Mono WFM</option>
 <option value="2">Mono NFM</option>
 </select>
-<select onchange="change_region(this.value)">
+<select id="region" autocomplete="off" onchange="change_region(this.value)">
 <option value="1" selected>Europe and Asia</option>
 <option value="2">The Americas</option>
 <option value="0">No de-emphasis</option>
@@ -384,5 +71,204 @@ DISCLAIMER: This software is provided "as is", without warranty of any kind.
 Use it at your own risk.
 </p>
 </footer>
+<script>
+
+const sample_rate = 2400000;
+const freq_bins = 1024;
+const freq_spacing = sample_rate / freq_bins;
+var current_freq = 106400000;
+var connected = false;
+
+const filters = [
+	{ vendorId: 0x0bda, productId: 0x2832 },
+	{ vendorId: 0x0bda, productId: 0x2838 },
+];
+
+const radio = new Worker("worker.js");
+
+function send(type, value, transfer) {
+	radio.postMessage({type: type, value: value}, transfer || []);
+}
+
+function update_status(e) {
+	document.getElementById("status-bar").textContent = String(e);
+}
+
+function handle_error(e) {
+	console.error(String(e));
+	update_status(e);
+}
+
+radio.onmessage = e => {
+	const msg = e.data;
+	switch (msg.type) {
+	case "status":
+		update_status(msg.value);
+		break;
+	case "freq":
+		current_freq = msg.value;
+		document.getElementById("actual-freq").textContent = msg.value + " Hz";
+		break;
+	case "gains":
+		init_gain(msg.value);
+		break;
+	case "connected":
+		connected = msg.value;
+		document.getElementById("device-toggle").textContent = connected ? "Disconnect" : "Connect";
+		document.getElementById("gain-slider").disabled = !connected;
+		document.getElementById("gain-auto").disabled = !connected;
+		break;
+	}
+};
+
+const context = new AudioContext();
+const channel = new MessageChannel();
+
+function start_audio() {
+	if (context.state != "running")
+		context.resume();
+}
+document.addEventListener("click", start_audio);
+
+const scope = document.getElementById("scope").transferControlToOffscreen();
+const spectrum = document.getElementById("spectrum").transferControlToOffscreen();
+const spectrogram = document.getElementById("spectrogram").transferControlToOffscreen();
+send("init", {
+	scope: scope,
+	spectrum: spectrum,
+	spectrogram: spectrogram,
+	port: channel.port1,
+	rate: context.sampleRate
+}, [scope, spectrum, spectrogram, channel.port1]);
+send("type", Number(document.getElementById("type").value));
+send("region", Number(document.getElementById("region").value));
+
+context.audioWorklet.addModule("audio.js")
+	.then(() => {
+		const node = new AudioWorkletNode(context, "radio-output", {
+			numberOfInputs: 0,
+			outputChannelCount: [2]
+		});
+		node.port.postMessage({port: channel.port2}, [channel.port2]);
+		node.connect(context.destination);
+	})
+	.catch(handle_error);
+
+function change_type(v) {
+	send("type", Number(v));
+}
+
+function change_region(v) {
+	send("region", Number(v));
+}
+
+function toggle_rainbow() {
+	send("rainbow");
+}
+
+function toggle_phosphor() {
+	send("phosphor");
+}
+
+var gains = [];
+
+function init_gain(list) {
+	let slider = document.getElementById("gain-slider");
+	let last = gains[slider.value];
+	gains = list;
+	slider.max = gains.length - 1;
+		// keep the gain when changing to another tuner
+	let index = gains.findIndex(e => e >= last);
+	slider.value = last == undefined ? gains.length >> 1 : index < 0 ? gains.length - 1 : index;
+	change_gain();
+}
+
+function change_gain() {
+	let auto = document.getElementById("gain-auto").checked;
+	let index = Number(document.getElementById("gain-slider").value);
+	document.getElementById("gain-value").textContent = auto ? "auto" : gains[index] + " dB";
+	send("gain", auto ? -1 : index);
+}
+
+function manual_gain() {
+	document.getElementById("gain-auto").checked = false;
+	change_gain();
+}
+
+var down = false;
+var start_pos;
+var start_freq;
+
+function mouseMove(e) {
+	if (down) {
+		let dist = start_pos - e.clientX;
+		let freq = start_freq + dist * freq_spacing;
+		freq = Math.min(Math.max(freq, 88000000), 108000000);
+		if (Math.abs(freq - current_freq) > freq_spacing)
+			send("tune", freq);
+	}
+}
+
+function mouseDown(e) {
+	start_pos = e.clientX;
+	start_freq = current_freq;
+	down = true;
+}
+
+function mouseUp(e) {
+	start_pos = undefined;
+	start_freq = undefined;
+	down = false;
+}
+
+function toggle_device(button) {
+	start_audio();
+	if (connected)
+		send("disconnect");
+	else
+		navigator.usb.requestDevice({filters: filters})
+			.then(() => send("connect", true), handle_error);
+}
+
+function leaving(event) {
+	if (!connected)
+		return;
+
+	// pointless, browser not waiting for promises to finish:
+	// send("disconnect");
+
+	// so we have to annoy the user:
+	event.preventDefault();
+	event.returnValue = "Don't forget to disconnect.";
+}
+window.addEventListener("beforeunload", leaving);
+
+if ("usb" in navigator) {
+	send("connect", false);
+} else {
+	document.getElementById("no-webusb").hidden = false;
+	document.getElementById("device-toggle").disabled = true;
+	update_status("WebUSB not available");
+}
+
+var dark_mode = false;
+
+function set_dark_mode(dark) {
+	dark_mode = dark;
+	document.documentElement.style.colorScheme = dark ? "dark" : "light";
+	document.body.style.color = dark ? "white" : "black";
+	document.body.style.backgroundColor = dark ? "black" : "white";
+	send("color", dark ? 0x00ffffff : 0);
+}
+
+function toggle_background() {
+	set_dark_mode(!dark_mode);
+}
+
+const dark_scheme = window.matchMedia("(prefers-color-scheme: dark)");
+dark_scheme.addEventListener("change", e => set_dark_mode(e.matches));
+set_dark_mode(dark_scheme.matches);
+
+</script>
 </body>
 </html>
