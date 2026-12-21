@@ -15,9 +15,6 @@ __attribute__((visibility("default")))
 void toggle_rainbow();
 
 __attribute__((visibility("default")))
-void toggle_phosphor();
-
-__attribute__((visibility("default")))
 void change_irate(int);
 
 __attribute__((visibility("default")))

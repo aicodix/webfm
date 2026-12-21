@@ -29,7 +29,6 @@ cmplx output[BINS];
 DSP::FastFourierTransform<BINS, cmplx, -1> fwd;
 
 bool show_rainbow = true;
-bool show_phosphor = true;
 int draw_color = 0;
 int cur_irate = 0;
 int cur_orate = 0;
@@ -331,7 +330,6 @@ void draw_multiplex()
 	mpx_max = DSP::lerp(mpx_max, tmp_max, mpx_max < tmp_max ? 0.1f : 0.01f);
 	float dB_max = decibel(mpx_max);
 	dB_min = dB_max - 90.f;
-		// the hold shows the past, so no phosphor here
 	multiplex.fill(draw_color);
 		// pilot, L-R carrier and RDS
 	for (int f = 19000; f <= 76000; f += 19000)
@@ -407,23 +405,11 @@ void process_input()
 {
 	for (int i = 0; i < INPUT; ++i)
 		input[i] = convert(buffer + 2 * i);
-	if (show_phosphor) {
-		for (int i = 0; i < stereo.length; ++i)
-			stereo.pixels[i] = draw_color |
-				(((((unsigned)stereo.pixels[i]>>24)*7)>>3)<<24);
-	} else {
-		stereo.fill(draw_color);
-	}
+	stereo.fill(draw_color);
 	produce_output();
 	draw_stereo();
 	draw_multiplex();
-	if (show_phosphor) {
-		for (int i = 0; i < scope.length; ++i)
-			scope.pixels[i] = draw_color |
-				(((((unsigned)scope.pixels[i]>>24)*7)>>3)<<24);
-	} else {
-		scope.fill(draw_color);
-	}
+	scope.fill(draw_color);
 	spectrum.fill(draw_color);
 	for (int i = 0; i < INPUT; ++i) {
 		int real(buffer[2*i+0]), imag(buffer[2*i+1]);
@@ -546,11 +532,6 @@ void change_type(int type)
 void toggle_rainbow()
 {
 	show_rainbow = !show_rainbow;
-}
-
-void toggle_phosphor()
-{
-	show_phosphor = !show_phosphor;
 }
 
 void change_color(int color)

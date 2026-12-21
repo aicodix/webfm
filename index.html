@@ -60,7 +60,6 @@ on a computer or an Android device.
 <fieldset>
 <legend>Display</legend>
 <button id="rainbow-toggle" onclick="toggle_rainbow();">toggle rainbow</button>
-<button id="phosphor-toggle" onclick="toggle_phosphor();" title="the afterglow of the I/Q and stereo scopes">toggle phosphor</button>
 <button id="background-toggle" onclick="toggle_background();">toggle background</button>
 </fieldset>
 </div>
@@ -225,10 +224,6 @@ function change_region(v) {
 
 function toggle_rainbow() {
 	send("rainbow");
-}
-
-function toggle_phosphor() {
-	send("phosphor");
 }
 
 	// tick labels under a canvas, at the pixels the module draws its lines

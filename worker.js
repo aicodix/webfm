@@ -302,8 +302,7 @@ const handlers = {
 	type: v => wasm.change_type(v),
 	region: v => wasm.change_region(v),
 	color: v => wasm.change_color(v),
-	rainbow: () => wasm.toggle_rainbow(),
-	phosphor: () => wasm.toggle_phosphor()
+	rainbow: () => wasm.toggle_rainbow()
 };
 
 onmessage = e => {
