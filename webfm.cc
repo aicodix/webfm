@@ -7,7 +7,7 @@ Copyright 2019 Ahmet Inan <inan@aicodix.de>
 #include "quirks.hh"
 #include "complex.hh"
 #include "webfm.hh"
-#include "decibel.hh"
+#include "log2.hh"
 #include "fft.hh"
 #include "ema.hh"
 #include "fmd.hh"
@@ -288,6 +288,12 @@ void produce_output()
 
 float dB_avg[BINS], avg_pwr[BINS], avg_max;
 
+float decibel(float power)
+{
+	// 10*l(2)/l(10)
+	return 3.010299956639812f * DSP::log2(power);
+}
+
 void process_input()
 {
 	for (int i = 0; i < INPUT; ++i)
@@ -319,15 +325,15 @@ void process_input()
 		}
 	}
 	for (int i = 0; i < (BINS+1)/2; ++i)
-		dB_avg[i+BINS/2] = DSP::decibel(avg_pwr[i]);
+		dB_avg[i+BINS/2] = decibel(avg_pwr[i]);
 	for (int i = (BINS+1)/2; i < BINS; ++i)
-		dB_avg[i-(BINS+1)/2] = DSP::decibel(avg_pwr[i]);
+		dB_avg[i-(BINS+1)/2] = decibel(avg_pwr[i]);
 	float tmp_min = dB_avg[0];
 	for (int i = 1; i < BINS; ++i)
 		tmp_min = min(tmp_min, dB_avg[i]);
 	float dB_min = max(tmp_min, -120.f);
 	avg_max = DSP::lerp(avg_max, tmp_max, avg_max < tmp_max ? 0.1f : 0.001f);
-	float dB_max = DSP::decibel(avg_max);
+	float dB_max = decibel(avg_max);
 	spectrum.vline(BINS/2, 0xff7f7f7f);
 	for (int b = 0, i0, j0; b < BINS; ++b) {
 		float dB = dB_avg[b];
