@@ -493,11 +493,18 @@ float rds_last;
 // the mean magnitude at the moments of the bits and half a bit before
 float rds_on, rds_off;
 int rds_since;
-// the amplitude of the symbols, for the scale of the soft bits: as it is FM,
-// it is the injection of RDS at the transmitter, the same for a station
-// whatever the reception, so it follows slowly, quickly only after tuning
-float rds_amp = 1.f;
-int rds_amp_count;
+// the power of the symbols along their axis and across it, at the moments of
+// the bits: across it there is only noise, as much as along it, so the two
+// give the amplitude and the noise for real LLRs. Slowly, as the amplitude
+// is the injection at the transmitter, the same for a station whatever the
+// reception, quickly only after tuning.
+float rds_along, rds_across;
+int rds_llr_count;
+// soft bits in units of 1/RDS_LLR_SCALE of an LLR, so the decoder's limits
+// mean the same probability on every station
+#ifndef RDS_LLR_SCALE
+#define RDS_LLR_SCALE 4.f
+#endif
 // the Costas loop, about 50 Hz wide, and the timing loop
 static constexpr float RDS_ALPHA = 0.03f, RDS_BETA = 0.0003f, RDS_TIMING = 0.5f;
 static const int RDS_EARLY = 2;
@@ -573,17 +580,19 @@ void rds_sample(cmplx x, cmplx p)
 			rds_on = rds_off;
 			rds_since = 0;
 		}
-		rds_amp_count = min(rds_amp_count + 1, 1000);
-		rds_amp = DSP::lerp(rds_amp, abs(y), 1.f / rds_amp_count);
-		// differential: a one where the sign flips. The reliability of that
-		// is close to the smaller of the two, as their LLRs combine as
-		// sign(a b) min(|a|, |b|), not their product, which trusts the bit
-		// too much when one symbol is strong and the other almost zero.
+		rds_llr_count = min(rds_llr_count + 1, 1000);
+		rds_along = DSP::lerp(rds_along, y * y, 1.f / rds_llr_count);
+		rds_across = DSP::lerp(rds_across, symbol.imag() * symbol.imag(), 1.f / rds_llr_count);
+		float noise = rds_across + 1e-20f;
+		float amp = sqrt(max(rds_along - rds_across, 0.01f * rds_along));
+		// differential: a one where the sign flips. The LLR of a symbol is
+		// 2 a y / noise, and those of two combine as sign(a b) min(|a|, |b|),
+		// not as their product, which trusts the bit too much when one symbol
+		// is strong and the other almost zero.
 		float soft = (y * rds_last < 0.f ? -1.f : 1.f) * min(abs(y), abs(rds_last));
-		// 40 for a clean bit, as the mean of the smaller of two noisy ones,
-		// for RDS just readable, is then about 32, as the decoder expects
+		float llr = 2.f * amp * soft / noise;
 		if (rds_count < RDS_BITS)
-			rds_bits[rds_count++] = max(-127.f, min(127.f, nearbyint(40.f * soft / (rds_amp + 1e-20f))));
+			rds_bits[rds_count++] = max(-127.f, min(127.f, nearbyint(RDS_LLR_SCALE * llr)));
 		rds_last = y;
 	}
 	++rds_n;
@@ -777,7 +786,7 @@ void tuned()
 	for (Hold &hold: mpx_hold)
 		hold = Hold();
 	blend_restart();
-	rds_amp_count = 0;
+	rds_llr_count = 0;
 	rds_square_count = -RDS_RATE / 5;
 	rds_point_count = 0;
 }
