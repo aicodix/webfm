@@ -329,6 +329,14 @@ cmplx convert(unsigned char *inp)
 DSP::BiquadCascade<cmplx, float, 2> iflp;
 DSP::NormalizeIQ<cmplx> normalize;
 DSP::FMD5<cmplx> demod;
+// A second demodulator for the multiplex spectrum and RDS, behind an IF filter
+// wide enough for all an FM station sends, 75 kHz of deviation and RDS at 57 kHz,
+// whatever the audio uses: with its 25 kHz for NFM there was no RDS at all, and
+// even its 100 kHz for WFM cut the RDS sidebands at loud passages.
+static const int MPX_CUTOFF = 130000;
+DSP::BiquadCascade<cmplx, float, 2> iflp_mpx;
+DSP::NormalizeIQ<cmplx> normalize_mpx;
+DSP::FMD5<cmplx> demod_mpx;
 DSP::Biquad<float, float> notch, bandpass;
 DSP::Differentiator<float> diff;
 DSP::BiquadCascade<cmplx, float, 4> aalp;
@@ -572,12 +580,14 @@ void draw_constellation()
 void produce_output()
 {
 	for (int i = 0; i < INPUT; ++i) {
-		cmplx iq = input[i];
-		iq = iflp(iq);
+		cmplx iq = iflp(input[i]);
 		iq = normalize(iq);
 		float phase = demod(iq);
-		rds_input(phase);
-		float mpx = mpxlp(phase);
+		cmplx wide = iflp_mpx(input[i]);
+		wide = normalize_mpx(wide);
+		float multiplex = demod_mpx(wide);
+		rds_input(multiplex);
+		float mpx = mpxlp(multiplex);
 		if (++mpx_count >= MPX_DECIMATE) {
 			mpx_count = 0;
 			mpx_input[mpx_pos] = cmplx(mpx_window[mpx_pos] * mpx, 0.f);
@@ -830,6 +840,9 @@ void change_irate(int rate)
 	iflp.lowpass(cur_cutoff, rate);
 	normalize.samples(rate / 10);
 	demod.bandwidth(150000.f / rate);
+	iflp_mpx.lowpass(MPX_CUTOFF, rate);
+	normalize_mpx.samples(rate / 10);
+	demod_mpx.bandwidth(150000.f / rate);
 	notch.notch(19000, rate, 24);
 	bandpass.bandpass(19000, rate, 24);
 	aalp.lowpass(15000, rate);
