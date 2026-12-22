@@ -445,8 +445,12 @@ cmplx stereo_blend(cmplx lr, float quad)
 }
 
 // RDS: BPSK of biphase symbols on 57 kHz, 1187.5 bit/s, differentially coded.
-// Mixed down with a free running oscillator, so it works without a pilot too,
-// as the Costas loop takes out the phase and the small offset of the carrier.
+// In stereo the carrier is locked to three times the pilot, in phase or in
+// quadrature, and the pilot is far stronger than RDS, so its cube gives a much
+// cleaner carrier than any loop on RDS itself, with a slow loop for the fixed
+// phase between them. Without a pilot, or when RDS is not locked to it, a
+// Costas loop takes out the phase and the small offset of the carrier, and
+// whichever of the two gives the clearer BPSK is used.
 // Accumulating 128 samples decimates 2.4 MHz to 18.75 kHz and puts nulls near
 // 38 and 76 kHz, the lowpass keeps the 2.4 kHz of RDS. A matched filter for the
 // biphase symbols, with early-late timing, gives the bits for the worker.
@@ -456,6 +460,14 @@ static const int RDS_RATE = 18750;
 signed char rds_bits[RDS_BITS];
 int rds_count;
 cmplx rds_osc(1.f, 0.f), rds_step, rds_acc, rds_carrier(1.f, 0.f);
+// the pilot mixed down with the cube root of the oscillator, and smoothed, and
+// the square of RDS against its cube, over about half a second: BPSK squared
+// has a fixed phase, twice that of RDS against the pilot, as long as RDS is
+// locked to it, and a phase that turns or wanders when not, or without pilot
+cmplx pilot_acc, pilot_lp1, pilot_lp2, rds_square, rds_fine(1.f, 0.f);
+float rds_square_power;
+int rds_square_count = -RDS_RATE / 5;
+bool rds_by_pilot;
 int rds_decim = 128, rds_pos, rds_renorm;
 DSP::BiquadCascade<cmplx, float, 2> rds_lp;
 float rds_freq, rds_power = 1.f;
@@ -495,9 +507,33 @@ cmplx rds_at(double t)
 	return (1.f - f) * rds_hist[i & 31] + f * rds_hist[(i + 1) & 31];
 }
 
-void rds_sample(cmplx x)
+void rds_sample(cmplx x, cmplx p)
 {
 	x = rds_lp(x);
+	pilot_lp1 = DSP::lerp(pilot_lp1, p, 0.01f);
+	pilot_lp2 = DSP::lerp(pilot_lp2, pilot_lp1, 0.01f);
+	cmplx u = pilot_lp2 / (abs(pilot_lp2) + 1e-20f);
+	cmplx zp = x * conj(u * u * u);
+	// a running mean at first, so it is right from the start, but only
+	// after a fifth of a second, as the filters settle after tuning
+	rds_square_count = min(rds_square_count + 1, 10000);
+	if (rds_square_count > 0) {
+		rds_square = DSP::lerp(rds_square, zp * zp, 1.f / rds_square_count);
+		rds_square_power = DSP::lerp(rds_square_power, norm(zp), 1.f / rds_square_count);
+	}
+	// half its angle, as the root closest to the one before, so it never
+	// jumps by half a turn, which would flip the sign of the symbols
+	cmplx half = rds_square / (abs(rds_square) + 1e-20f) + cmplx(1.f, 0.f);
+	half = abs(half) > 1e-3f ? half / abs(half) : cmplx(0.f, 1.f);
+	if (half.real() * rds_fine.real() + half.imag() * rds_fine.imag() < 0.f)
+		half = -half;
+	rds_fine = half;
+	zp *= conj(rds_fine);
+	// 1 for clean BPSK locked to the pilot, about 0 when not locked: clearly
+	// apart even for RDS too weak to read, so the pilot is used if locked
+	float locked = abs(rds_square) / (rds_square_power + 1e-20f);
+	if (rds_square_count >= RDS_RATE / 4 && (rds_by_pilot ? locked < 0.08f : locked > 0.15f))
+		rds_by_pilot = !rds_by_pilot;
 	cmplx z = x * conj(rds_carrier);
 	rds_power = DSP::lerp(rds_power, norm(z), 0.01f);
 	float err = z.real() * z.imag() / (rds_power + 1e-20f);
@@ -505,7 +541,7 @@ void rds_sample(cmplx x)
 	float d = rds_freq + RDS_ALPHA * err;
 	rds_carrier *= cmplx(1.f - 0.5f * d * d, d);
 	rds_carrier /= abs(rds_carrier);
-	cmplx v = z;
+	cmplx v = rds_by_pilot ? zp : z;
 	cmplx mid = rds_line[(rds_line_pos + 8) & 15];
 	cmplx out = rds_line[rds_line_pos];
 	rds_recent += v - mid;
@@ -552,16 +588,18 @@ void rds_sample(cmplx x)
 
 void rds_input(float mpx)
 {
+	// at 19 kHz, so its cube at 57 kHz is in step with the cube of the pilot
 	rds_osc *= rds_step;
 	if (++rds_renorm >= 4096) {
 		rds_renorm = 0;
 		rds_osc /= abs(rds_osc);
 	}
-	rds_acc += mpx * rds_osc;
+	pilot_acc += mpx * rds_osc;
+	rds_acc += mpx * (rds_osc * rds_osc * rds_osc);
 	if (++rds_pos >= rds_decim) {
 		rds_pos = 0;
-		rds_sample(rds_acc / float(rds_decim));
-		rds_acc = cmplx(0.f, 0.f);
+		rds_sample(rds_acc / float(rds_decim), pilot_acc / float(rds_decim));
+		rds_acc = pilot_acc = cmplx(0.f, 0.f);
 	}
 }
 
@@ -729,6 +767,7 @@ void tuned()
 		hold = Hold();
 	blend_restart();
 	rds_amp_count = 0;
+	rds_square_count = -RDS_RATE / 5;
 }
 
 void change_rf_top(int dB)
@@ -868,7 +907,7 @@ void change_irate(int rate)
 	quadlp.lowpass(15000, rate);
 	mpxlp.lowpass(100000, rate);
 	rds_decim = max(1, rate / RDS_RATE);
-	rds_step = cmplx(DSP::UnitCircle<float>::cos(57000, rate), -DSP::UnitCircle<float>::sin(57000, rate));
+	rds_step = cmplx(DSP::UnitCircle<float>::cos(19000, rate), -DSP::UnitCircle<float>::sin(19000, rate));
 	rds_lp.lowpass(2400, rate / rds_decim);
 	rds_spb = float(rate / rds_decim) / 1187.5f;
 		// the central difference of the pilot is 2 sin(w) times its cosine
