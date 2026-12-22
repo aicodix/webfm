@@ -477,6 +477,9 @@ long long rds_n;
 double rds_next;
 float rds_spb;
 float rds_last;
+// the mean magnitude at the moments of the bits and half a bit before
+float rds_on, rds_off;
+int rds_since;
 // the mean magnitude over the last 64 bits, for the scale of the soft bits
 float rds_mags[64], rds_level;
 int rds_mag_pos;
@@ -519,6 +522,18 @@ void rds_sample(cmplx x)
 		rds_amp = DSP::lerp(rds_amp, abs(y), 0.01f);
 		float e = (late - early) / (late + early + 1e-20f);
 		rds_next += rds_spb + RDS_TIMING * e;
+		// early-late timing can also settle half a bit off, between two bits,
+		// where the output is the sum of both: zero or twice as large, so the
+		// constellation shows dashes and the bits are garbage. In the middle
+		// the magnitude is the same every bit and larger on average, so when
+		// the samples half a bit earlier are clearly larger, jump there.
+		rds_on = DSP::lerp(rds_on, abs(y), 0.02f);
+		rds_off = DSP::lerp(rds_off, abs(rds_at(rds_next - 1.5 * rds_spb).real()), 0.02f);
+		if (++rds_since > 128 && rds_off > 1.25f * rds_on) {
+			rds_next += .5 * rds_spb;
+			rds_on = rds_off;
+			rds_since = 0;
+		}
 		// differential: the product with the symbol before, a one where the sign flips
 		float soft = y * rds_last;
 		rds_level += abs(soft) - rds_mags[rds_mag_pos];
