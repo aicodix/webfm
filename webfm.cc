@@ -29,19 +29,22 @@ unsigned char buffer[2 * INPUT];
 cmplx samples[SAMPLES];
 cmplx input[INPUT];
 cmplx output[BINS];
-float dB_avg[BINS], avg_pwr[BINS];
+float dB_rf[BINS];
 DSP::FastFourierTransform<BINS, cmplx, -1> fwd;
 // the STFT of example4: a polyphase filter bank, a window over TAPS times BINS
 // samples, Hann times a sinc with its cutoff one bin away, folded into BINS for
 // each FFT and moved along by BINS. The bins are flat to half a bin off and
 // nothing leaks past one and a half, where a plain window leaks everywhere.
 // Normalized, so a tone of amplitude one still gives a bin of power one.
+// No averaging across blocks: each line is the mean power of the 32 FFTs of
+// its block, moved along by BINS, the first reaching back into the block before.
 static const int TAPS = 3;
 DSP::Hann<float> rf_hann;
 DSP::LowPass2<float> rf_lowpass(1, BINS);
 DSP::Coeffs<TAPS * BINS, float, true> rf_window(&rf_hann, &rf_lowpass);
 // the last TAPS-1 times BINS samples of the block before, then this block
-cmplx rf_input[(TAPS - 1) * BINS + INPUT], rf_folded[BINS];
+cmplx rf_hist[(TAPS - 1) * BINS + INPUT], rf_folded[BINS];
+float rf_pwr[BINS];
 
 bool show_rainbow = true;
 int draw_color = 0;
@@ -261,18 +264,13 @@ int hold_wait;
 float dB_low[BINS], dB_high[BINS], mpx_dB[MPX_WIDTH], mpx_low[MPX_WIDTH], mpx_high[MPX_WIDTH];
 
 // a line through the dB values from dB_max at the top to dB_min at the bottom
-// no data yet, after tuning: the power is never negative, so -1 marks it
-static constexpr float NO_DATA = -1000.f;
-
-// a line through the dB values, leaving out where there is no data
 template <typename IMAGE>
 void curve(IMAGE &image, const float *dB, float dB_min, float dB_max, int color)
 {
 	float scale = (image.height-1) / (dB_min-dB_max);
-	for (int x = 0, j0 = -1; x < image.width; ++x) {
-		int j1 = dB[x] <= NO_DATA ? -1 :
-			min(max(int(nearbyint(scale * (dB[x]-dB_max))), 0), image.height-1);
-		if (x && j0 >= 0 && j1 >= 0)
+	for (int x = 0, j0 = 0; x < image.width; ++x) {
+		int j1 = min(max(int(nearbyint(scale * (dB[x]-dB_max))), 0), image.height-1);
+		if (x)
 			image.vline(x-1, j0, x, j1, color);
 		j0 = j1;
 	}
@@ -319,8 +317,6 @@ void _start()
 		mpx_window[i] = hann(i, MPX_BINS);
 	for (int i = 0; i < BINS; ++i)
 		spectrogram.vline(i, rainbow((float)i/BINS));
-	for (int i = 0; i < BINS; ++i)
-		avg_pwr[i] = -1.f;
 }
 
 cmplx convert(unsigned char *inp)
@@ -346,10 +342,6 @@ float decibel(float power)
 	return 3.010299956639812f * DSP::log2(power);
 }
 
-float power_dB(float power)
-{
-	return power < 0.f ? NO_DATA : decibel(power);
-}
 
 void plot_stereo(float l, float r)
 {
@@ -609,33 +601,32 @@ void process_input()
 		int real(buffer[2*i+0]), imag(buffer[2*i+1]);
 		scope.pixels[scope.width*imag+real] = 0xff000000 | draw_color;
 	}
+	for (int i = 0; i < BINS; ++i)
+		rf_pwr[i] = 0.f;
 	for (int i = 0; i < (TAPS - 1) * BINS; ++i)
-		rf_input[i] = rf_input[INPUT + i];
+		rf_hist[i] = rf_hist[INPUT + i];
 	for (int i = 0; i < INPUT; ++i)
-		rf_input[(TAPS - 1) * BINS + i] = input[i];
+		rf_hist[(TAPS - 1) * BINS + i] = input[i];
 	for (int k = 0; k < INPUT; k += BINS) {
+		const cmplx *rf_input = rf_hist + k;
 		for (int i = 0; i < BINS; ++i)
-			rf_folded[i] = rf_window[i] * rf_input[k + i];
+			rf_folded[i] = rf_window[i] * rf_input[i];
 		for (int j = 1; j < TAPS; ++j)
 			for (int i = 0; i < BINS; ++i)
-				rf_folded[i] += rf_window[BINS * j + i] * rf_input[k + BINS * j + i];
+				rf_folded[i] += rf_window[BINS * j + i] * rf_input[BINS * j + i];
 		fwd(output, rf_folded);
-		for (int i = 0; i < BINS; ++i) {
-			float pwr = norm(output[i]);
-			avg_pwr[i] = avg_pwr[i] < 0.f ? pwr : DSP::lerp(avg_pwr[i], pwr, 0.1f);
-		}
+		for (int i = 0; i < BINS; ++i)
+			rf_pwr[i] += norm(output[i]) * (float(BINS) / INPUT);
 	}
 	for (int i = 0; i < (BINS+1)/2; ++i)
-		dB_avg[i+BINS/2] = power_dB(avg_pwr[i]);
+		dB_rf[i+BINS/2] = decibel(rf_pwr[i] + 1e-30f);
 	for (int i = (BINS+1)/2; i < BINS; ++i)
-		dB_avg[i-(BINS+1)/2] = power_dB(avg_pwr[i]);
+		dB_rf[i-(BINS+1)/2] = decibel(rf_pwr[i] + 1e-30f);
 	bool settled = hold_wait <= 0;
 	for (int b = 0; b < BINS && settled; ++b) {
-		bool data = dB_avg[b] > NO_DATA;
-		if (data)
-			rf_hold[b](dB_avg[b]);
-		dB_low[b] = data ? rf_hold[b].minimum() : NO_DATA;
-		dB_high[b] = data ? rf_hold[b].maximum() : NO_DATA;
+		rf_hold[b](dB_rf[b]);
+		dB_low[b] = rf_hold[b].minimum();
+		dB_high[b] = rf_hold[b].maximum();
 	}
 	if (hold_wait > 0)
 		--hold_wait;
@@ -646,17 +637,15 @@ void process_input()
 		curve(spectrum, dB_low, dB_min, dB_max, 0x80000000 | draw_color);
 		curve(spectrum, dB_high, dB_min, dB_max, 0x80000000 | draw_color);
 	}
-	curve(spectrum, dB_avg, dB_min, dB_max, 0xff000000 | draw_color);
+	curve(spectrum, dB_rf, dB_min, dB_max, 0xff000000 | draw_color);
 	for (int j = spectrogram.height-1; j; --j)
 		for (int i = 0; i < spectrogram.width; ++i)
 			spectrogram.pixels[spectrogram.width*j+i] = spectrogram.pixels[spectrogram.width*(j-1)+i];
 	for (int b = 0; b < BINS; ++b) {
-		float dB = dB_avg[b];
+		float dB = dB_rf[b];
 		float scale = (1.f / (dB_min-dB_max));
 		float v = scale * (dB-dB_max);
-		if (dB <= NO_DATA)
-			spectrogram.pixels[b] = draw_color;
-		else if (show_rainbow)
+		if (show_rainbow)
 			spectrogram.pixels[b] = rainbow(1.f-v);
 		else
 			spectrogram.pixels[b] = alpha(1.f-v) | draw_color;
