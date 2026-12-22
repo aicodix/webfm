@@ -499,29 +499,47 @@ function add_favorite() {
 	show_favorites();
 }
 
+// Each button stays the same element, only its text and state change, as
+// the names keep arriving right after tuning, and a button built anew
+// between pressing and releasing it loses the click.
+const favorite_items = new Map();
+
 function show_favorites() {
 	const box = document.getElementById("favorites");
-	box.replaceChildren();
 	const tuned = (current_freq / 1e6).toFixed(1);
+	for (const [f, item] of favorite_items)
+		if (!favorites.includes(f)) {
+			item.remove();
+			favorite_items.delete(f);
+		}
 	for (const f of favorites) {
+		let item = favorite_items.get(f);
+		if (!item) {
+			item = document.createElement("span");
+			item.className = "favorite";
+			const tune = document.createElement("button");
+			tune.title = "tune to " + f + " MHz";
+			tune.onclick = () => send("tune", Math.round(f * 10) * 100000);
+			const remove = document.createElement("button");
+			remove.textContent = "\u00d7";
+			remove.title = "remove " + f + " MHz from the favorites";
+			remove.onclick = () => {
+				favorites = favorites.filter(x => x != f);
+				save_stations();
+				show_favorites();
+			};
+			item.append(tune, remove);
+			favorite_items.set(f, item);
+		}
+			// in order, moving only what is out of place
+		if (box.children[favorites.indexOf(f)] != item)
+			box.insertBefore(item, box.children[favorites.indexOf(f)] || null);
 		const name = name_at(f);
-		const item = document.createElement("span");
-		item.className = "favorite";
-		const tune = document.createElement("button");
-		tune.textContent = (name ? name.text + " " : "") + f;
-		tune.title = "tune to " + f + " MHz";
+		const tune = item.firstChild;
+		const text = (name ? name.text + " " : "") + f;
+		if (tune.textContent != text)
+			tune.textContent = text;
 		tune.disabled = f == tuned;
-		tune.onclick = () => send("tune", Math.round(f * 10) * 100000);
-		const remove = document.createElement("button");
-		remove.textContent = "\u00d7";
-		remove.title = "remove " + f + " MHz from the favorites";
-		remove.onclick = () => {
-			favorites = favorites.filter(x => x != f);
-			save_stations();
-			show_favorites();
-		};
-		item.append(tune, remove);
-		box.append(item);
 	}
 	document.getElementById("favorite-add").disabled = favorites.includes(tuned);
 }
@@ -546,7 +564,7 @@ function forget_stations() {
 // Another programme is a list without any of these, not another PI, as a PI
 // from a weak signal can come out wrong.
 const af_known = new Set();
-var af_shown = "";
+const af_buttons = new Map();
 
 function show_af(state) {
 	if (state.af.length && !state.af.some(f => af_known.has(f)))
@@ -568,24 +586,37 @@ function show_af(state) {
 		af_known.add(tuned);
 	}
 	const list = [...af_known].sort((a, b) => a - b);
-		// rebuilt only on a change, so a click in progress does not get lost
-	const key = tuned + " " + list.join(" ");
-	if (key == af_shown)
-		return;
-	af_shown = key;
 	const box = document.getElementById("rds-af");
-	box.replaceChildren();
-	if (!list.length)
+		// each button stays the same element, as the list arrives right after
+		// tuning, and a button built anew between pressing and releasing it
+		// loses the click
+	for (const [f, button] of af_buttons)
+		if (!af_known.has(f)) {
+			button.remove();
+			af_buttons.delete(f);
+		}
+	if (!list.length) {
+		box.replaceChildren();
+		af_buttons.clear();
 		return;
-	box.append("also on");
-	for (const f of list) {
-		const button = document.createElement("button");
-		button.textContent = f;
-		button.disabled = f == tuned;
-		button.onclick = () => send("tune", Math.round(f * 10) * 100000);
-		box.append(button);
 	}
-	box.append("MHz");
+	if (box.firstChild == null || box.firstChild.nodeType != Node.TEXT_NODE)
+		box.prepend("also on");
+	if (box.lastChild.nodeType != Node.TEXT_NODE || box.lastChild.textContent != "MHz")
+		box.append("MHz");
+	list.forEach((f, i) => {
+		let button = af_buttons.get(f);
+		if (!button) {
+			button = document.createElement("button");
+			button.textContent = f;
+			button.onclick = () => send("tune", Math.round(f * 10) * 100000);
+			af_buttons.set(f, button);
+		}
+			// after the text, in order
+		if (box.childNodes[i + 1] != button)
+			box.insertBefore(button, box.childNodes[i + 1]);
+		button.disabled = f == tuned;
+	});
 }
 
 // the RDS log: every group, as lines of text, and how often each type came since the last tuning
