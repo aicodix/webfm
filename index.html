@@ -68,7 +68,7 @@ on a computer or an Android device.
 <legend>Favorites</legend>
 <span id="favorites"></span>
 <button id="favorite-add" onclick="add_favorite()" title="add the tuned frequency to the favorites">+ add</button>
-<button onclick="forget_stations()" title="forget all stations heard and the frequencies they named, but keep the favorites">forget stations</button>
+<button onclick="forget_stations()" title="forget all stations heard, the frequencies they named and the gains found for each, but keep the favorites">forget stations</button>
 </fieldset>
 <fieldset id="rds">
 <legend>RDS</legend>
@@ -386,12 +386,15 @@ function show_rds(state) {
 // programme is often used elsewhere by another, so a frequency heard here
 // always goes by what was heard, and only one never heard here goes by the
 // lists, with all the programmes that name it.
-const STORE = "webfm-stations";
+const STORE = "webfm-stations", STORE_VERSION = 1;
 var heard = new Map(), programmes = new Map(), favorites = [];
 
 function load_stations() {
 	try {
 		const data = JSON.parse(localStorage.getItem(STORE) || "{}");
+			// another format, from a later version say: not misread, ignored
+		if (data.v != STORE_VERSION)
+			return;
 		heard = new Map(Object.entries(data.heard || {}));
 		programmes = new Map(Object.entries(data.programmes || {}));
 		favorites = data.favorites || [];
@@ -402,7 +405,7 @@ function load_stations() {
 
 function save_stations() {
 	try {
-		localStorage.setItem(STORE, JSON.stringify({ heard: Object.fromEntries(heard),
+		localStorage.setItem(STORE, JSON.stringify({ v: STORE_VERSION, heard: Object.fromEntries(heard),
 			programmes: Object.fromEntries(programmes), favorites: favorites }));
 	} catch (e) {
 		console.log("stations not kept: " + e);
@@ -523,13 +526,17 @@ function show_favorites() {
 	document.getElementById("favorite-add").disabled = favorites.includes(tuned);
 }
 
-	// for moving house, or a list gone wrong: forget all heard, keep the favorites
+	// for moving house, or a list gone wrong: forget all heard, and the gains
+	// found at each frequency, as they depend on where we are too, but keep
+	// the favorites
 function forget_stations() {
-	if (!confirm("Forget all stations heard and their lists of frequencies? The favorites stay."))
+	if (!confirm("Forget all stations heard, their lists of frequencies and the gains found for each? The favorites stay."))
 		return;
 	heard.clear();
 	programmes.clear();
 	save_stations();
+	delete settings.agc_at;
+	save_settings({});
 	show_names();
 	show_favorites();
 }
@@ -745,14 +752,16 @@ var gains = [];
 // the settings kept across reloads: the frequency, and the gain, by dB, not
 // by index, so they fit another tuner too, as manual and as the automatic
 // gain found last, so it starts where it was instead of searching again
-const SETTINGS = "webfm-settings";
-var settings = {};
+const SETTINGS = "webfm-settings", SETTINGS_VERSION = 1;
+var settings = { v: SETTINGS_VERSION };
 
 function load_settings() {
 	try {
 		settings = JSON.parse(localStorage.getItem(SETTINGS) || "{}");
+		if (settings.v != SETTINGS_VERSION)
+			settings = { v: SETTINGS_VERSION };
 	} catch (e) {
-		settings = {};
+		settings = { v: SETTINGS_VERSION };
 	}
 	if (settings.auto != undefined)
 		document.getElementById("gain-auto").checked = settings.auto;
