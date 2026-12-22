@@ -150,13 +150,15 @@ the pilot at 19 kHz, L&minus;R around 38 kHz and RDS at 57 kHz. 100 dB below the
 </figure>
 </div>
 <fieldset id="rds-groups">
-<legend>RDS log</legend>
+<legend><label title="every group the station sends, for those who want to see what RDS says in detail"><input type="checkbox" id="rds-log-on" autocomplete="off" onchange="toggle_log()">RDS log</label></legend>
+<div id="rds-log-box" hidden>
 <label title="show each group only the first time it arrives"><input type="checkbox" id="rds-new" autocomplete="off" onchange="show_log()" checked>new only</label>
 <label title="stop scrolling, but keep recording"><input type="checkbox" id="rds-pause" autocomplete="off" onchange="show_log()">pause</label>
 <button onclick="clear_log()">clear</button>
 <button onclick="save_log()" title="everything recorded, as text">save</button>
 <span id="rds-counts"></span>
 <pre id="rds-log" title="every group the station sends: time, group type, the blocks A to D in hex, with * for a block fit to read but not sure, and ---- for a missing one, and what they say"></pre>
+</div>
 </fieldset>
 <footer>
 <p>
@@ -684,6 +686,16 @@ function show_log() {
 		pre.scrollTop = pre.scrollHeight;
 }
 
+	// off by default: then the worker does not even send the groups
+function toggle_log() {
+	const on = document.getElementById("rds-log-on").checked;
+	document.getElementById("rds-log-box").hidden = !on;
+	send("log", on);
+	save_settings({ log: on });
+	if (on)
+		show_log();
+}
+
 function clear_log() {
 	log_lines.length = 0;
 	log_seen.clear();
@@ -796,6 +808,11 @@ function load_settings() {
 	}
 	if (settings.auto != undefined)
 		document.getElementById("gain-auto").checked = settings.auto;
+	if (settings.log) {
+		document.getElementById("rds-log-on").checked = true;
+		document.getElementById("rds-log-box").hidden = false;
+		send("log", true);
+	}
 	if (settings.freq) {
 		current_freq = settings.freq;
 		rf_centre.textContent = (current_freq / 1e6).toFixed(3) + " MHz";

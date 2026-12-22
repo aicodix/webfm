@@ -22,8 +22,9 @@ var connected = false;
 var session = 0;
 var width_count = 0;
 const rds_log = [];
+var log_on = false;
 const rds = RDS(state => post("rds", state),
-	entry => rds_log.push(entry.event == "reset" ? { event: "reset", freq: current_freq } : entry),
+	entry => log_on && rds_log.push(entry.event == "reset" ? { event: "reset", freq: current_freq } : entry),
 	(soft, first, second) => {
 		new Int8Array(wasm.memory.buffer, wasm.rds_block_pointer(), 26).set(soft);
 		return wasm.rds_decode(first, second);
@@ -392,6 +393,7 @@ const handlers = {
 	disconnect: disconnect,
 	tune: tune,
 	gain: gain,
+	log: on => { log_on = on; if (!on) rds_log.length = 0; },
 		// where the automatic gain starts, as found on the last visit
 	agc_start: index => { if (index >= 0 && index < gains.length) agc_index = index; },
 		// tuned to where the automatic gain was found before: start from there
