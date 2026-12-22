@@ -466,11 +466,10 @@ int rds_line_pos;
 // its outputs, for the timing of the bits
 cmplx rds_hist[32];
 // the symbols at the moment of each bit, the last RDS_POINTS of them, for
-// the constellation, and their mean magnitude for its scale
+// the constellation
 static const int RDS_POINTS = 512;
 cmplx rds_points[RDS_POINTS];
 int rds_point_pos;
-float rds_amp = 1.f;
 static const int CONSTELLATION_SIZE = 256;
 Image<int, CONSTELLATION_SIZE, CONSTELLATION_SIZE> constellation;
 long long rds_n;
@@ -519,7 +518,6 @@ void rds_sample(cmplx x)
 		float late = abs(rds_at(rds_next + RDS_EARLY).real());
 		rds_points[rds_point_pos] = symbol;
 		rds_point_pos = (rds_point_pos + 1) % RDS_POINTS;
-		rds_amp = DSP::lerp(rds_amp, abs(y), 0.01f);
 		float e = (late - early) / (late + early + 1e-20f);
 		rds_next += rds_spb + RDS_TIMING * e;
 		// early-late timing can also settle half a bit off, between two bits,
@@ -581,7 +579,12 @@ void draw_constellation()
 		constellation.set(mid - quarter, y, 0xff7f7f7f);
 		constellation.set(mid + quarter, y, 0xff7f7f7f);
 	}
-	float scale = quarter / (rds_amp + 1e-20f);
+	// scaled by the mean magnitude of the very points it shows, so the picture
+	// only zooms as slowly as the points change, not with every noisy bit
+	float amp = 0.f;
+	for (const cmplx &p: rds_points)
+		amp += abs(p.real());
+	float scale = quarter * RDS_POINTS / (amp + 1e-20f);
 	for (const cmplx &p: rds_points) {
 		int x = nearbyint(mid + scale * p.real());
 		int y = nearbyint(mid - scale * p.imag());
