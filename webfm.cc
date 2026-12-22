@@ -479,9 +479,11 @@ float rds_last;
 // the mean magnitude at the moments of the bits and half a bit before
 float rds_on, rds_off;
 int rds_since;
-// the mean magnitude over the last 64 bits, for the scale of the soft bits
-float rds_mags[64], rds_level;
-int rds_mag_pos;
+// the amplitude of the symbols, for the scale of the soft bits: as it is FM,
+// it is the injection of RDS at the transmitter, the same for a station
+// whatever the reception, so it follows slowly, quickly only after tuning
+float rds_amp = 1.f;
+int rds_amp_count;
 // the Costas loop, about 50 Hz wide, and the timing loop
 static constexpr float RDS_ALPHA = 0.03f, RDS_BETA = 0.0003f, RDS_TIMING = 0.5f;
 static const int RDS_EARLY = 2;
@@ -532,19 +534,17 @@ void rds_sample(cmplx x)
 			rds_on = rds_off;
 			rds_since = 0;
 		}
-		// differential: the product with the symbol before, a one where the sign flips
-		float soft = y * rds_last;
-		rds_level += abs(soft) - rds_mags[rds_mag_pos];
-		rds_mags[rds_mag_pos] = abs(soft);
-		rds_mag_pos = (rds_mag_pos + 1) & 63;
-		// the sum afresh now and then, so rounding does not pile up
-		if (!rds_mag_pos) {
-			rds_level = 0.f;
-			for (float m: rds_mags)
-				rds_level += m;
-		}
+		rds_amp_count = min(rds_amp_count + 1, 1000);
+		rds_amp = DSP::lerp(rds_amp, abs(y), 1.f / rds_amp_count);
+		// differential: a one where the sign flips. The reliability of that
+		// is close to the smaller of the two, as their LLRs combine as
+		// sign(a b) min(|a|, |b|), not their product, which trusts the bit
+		// too much when one symbol is strong and the other almost zero.
+		float soft = (y * rds_last < 0.f ? -1.f : 1.f) * min(abs(y), abs(rds_last));
+		// 40 for a clean bit, as the mean of the smaller of two noisy ones,
+		// for RDS just readable, is then about 32, as the decoder expects
 		if (rds_count < RDS_BITS)
-			rds_bits[rds_count++] = max(-127.f, min(127.f, nearbyint(64.f * 32.f * soft / (rds_level + 1e-20f))));
+			rds_bits[rds_count++] = max(-127.f, min(127.f, nearbyint(40.f * soft / (rds_amp + 1e-20f))));
 		rds_last = y;
 	}
 	++rds_n;
@@ -728,6 +728,7 @@ void tuned()
 	for (Hold &hold: mpx_hold)
 		hold = Hold();
 	blend_restart();
+	rds_amp_count = 0;
 }
 
 void change_rf_top(int dB)
