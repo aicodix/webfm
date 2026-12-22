@@ -126,6 +126,18 @@ __attribute__((visibility("default")))
 int * multiplex_pointer();
 
 __attribute__((visibility("default")))
+int constellation_length();
+
+__attribute__((visibility("default")))
+int constellation_width();
+
+__attribute__((visibility("default")))
+int constellation_height();
+
+__attribute__((visibility("default")))
+int * constellation_pointer();
+
+__attribute__((visibility("default")))
 int stereo_length();
 
 __attribute__((visibility("default")))

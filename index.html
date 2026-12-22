@@ -115,6 +115,12 @@ Mono is a vertical line, left or right alone lean that way, wide stereo is a bal
 and a horizontal line means out of phase, which cancels in mono.
 The bar is their correlation, from &minus;1 to +1</figcaption>
 </figure>
+<figure>
+<canvas id="constellation" title="the 57 kHz subcarrier of RDS after the Costas loop, at the moment of each bit"></canvas>
+<figcaption><b>RDS</b>: the BPSK of the last 512 bits.
+Two tight dots left and right are clean bits, the wider they spread the
+more noise, a ring means the carrier is not locked, and a shapeless cloud means no RDS</figcaption>
+</figure>
 </div>
 <figure>
 <div class="names" id="rf-names"><canvas id="spectrum"></canvas></div>
@@ -235,16 +241,18 @@ const scope = document.getElementById("scope").transferControlToOffscreen();
 const spectrum = document.getElementById("spectrum").transferControlToOffscreen();
 const spectrogram = document.getElementById("spectrogram").transferControlToOffscreen();
 const stereo = document.getElementById("stereo").transferControlToOffscreen();
+const constellation = document.getElementById("constellation").transferControlToOffscreen();
 const multiplex = document.getElementById("multiplex").transferControlToOffscreen();
 send("init", {
 	scope: scope,
 	spectrum: spectrum,
 	spectrogram: spectrogram,
 	stereo: stereo,
+	constellation: constellation,
 	multiplex: multiplex,
 	port: channel.port1,
 	rate: context.sampleRate
-}, [scope, spectrum, spectrogram, stereo, multiplex, channel.port1]);
+}, [scope, spectrum, spectrogram, stereo, constellation, multiplex, channel.port1]);
 send("type", Number(document.getElementById("type").value));
 send("region", Number(document.getElementById("region").value));
 

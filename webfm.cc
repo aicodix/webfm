@@ -451,11 +451,20 @@ cmplx rds_osc(1.f, 0.f), rds_step, rds_acc, rds_carrier(1.f, 0.f);
 int rds_decim = 128, rds_pos, rds_renorm;
 DSP::BiquadCascade<cmplx, float, 2> rds_lp;
 float rds_freq, rds_power = 1.f;
-// the matched filter: the most recent half bit minus the half bit before it
-float rds_line[16], rds_recent, rds_older;
+// the matched filter: the most recent half bit minus the half bit before it,
+// complex, the real part for the bits, the imaginary one only for the picture
+cmplx rds_line[16], rds_recent, rds_older;
 int rds_line_pos;
 // its outputs, for the timing of the bits
-float rds_hist[32];
+cmplx rds_hist[32];
+// the symbols at the moment of each bit, the last RDS_POINTS of them, for
+// the constellation, and their mean magnitude for its scale
+static const int RDS_POINTS = 512;
+cmplx rds_points[RDS_POINTS];
+int rds_point_pos;
+float rds_amp = 1.f;
+static const int CONSTELLATION_SIZE = 256;
+Image<int, CONSTELLATION_SIZE, CONSTELLATION_SIZE> constellation;
 long long rds_n;
 double rds_next;
 float rds_spb;
@@ -467,7 +476,7 @@ int rds_mag_pos;
 static constexpr float RDS_ALPHA = 0.03f, RDS_BETA = 0.0003f, RDS_TIMING = 0.5f;
 static const int RDS_EARLY = 2;
 
-float rds_at(double t)
+cmplx rds_at(double t)
 {
 	long long i = (long long)t;
 	float f = float(t - double(i));
@@ -484,18 +493,22 @@ void rds_sample(cmplx x)
 	float d = rds_freq + RDS_ALPHA * err;
 	rds_carrier *= cmplx(1.f - 0.5f * d * d, d);
 	rds_carrier /= abs(rds_carrier);
-	float v = z.real();
-	float mid = rds_line[(rds_line_pos + 8) & 15];
-	float out = rds_line[rds_line_pos];
+	cmplx v = z;
+	cmplx mid = rds_line[(rds_line_pos + 8) & 15];
+	cmplx out = rds_line[rds_line_pos];
 	rds_recent += v - mid;
 	rds_older += mid - out;
 	rds_line[rds_line_pos] = v;
 	rds_line_pos = (rds_line_pos + 1) & 15;
 	rds_hist[rds_n & 31] = rds_recent - rds_older;
 	if (double(rds_n) >= rds_next + RDS_EARLY) {
-		float y = rds_at(rds_next);
-		float early = abs(rds_at(rds_next - RDS_EARLY));
-		float late = abs(rds_at(rds_next + RDS_EARLY));
+		cmplx symbol = rds_at(rds_next);
+		float y = symbol.real();
+		float early = abs(rds_at(rds_next - RDS_EARLY).real());
+		float late = abs(rds_at(rds_next + RDS_EARLY).real());
+		rds_points[rds_point_pos] = symbol;
+		rds_point_pos = (rds_point_pos + 1) % RDS_POINTS;
+		rds_amp = DSP::lerp(rds_amp, abs(y), 0.01f);
 		float e = (late - early) / (late + early + 1e-20f);
 		rds_next += rds_spb + RDS_TIMING * e;
 		// differential: the product with the symbol before, a one where the sign flips
@@ -528,6 +541,31 @@ void rds_input(float mpx)
 		rds_pos = 0;
 		rds_sample(rds_acc / float(rds_decim));
 		rds_acc = cmplx(0.f, 0.f);
+	}
+}
+
+// the BPSK of RDS: the symbols of the last RDS_POINTS bits, scaled by their
+// mean magnitude, so two tight dots at a quarter of the width left and right of
+// the middle are clean bits, a ring means the carrier is not locked, and a
+// shapeless cloud means no RDS
+void draw_constellation()
+{
+	constellation.fill(draw_color);
+	const int mid = CONSTELLATION_SIZE / 2, quarter = CONSTELLATION_SIZE / 4;
+	constellation.hline(mid, 0xff7f7f7f);
+	constellation.vline(mid, 0xff7f7f7f);
+	for (int y = mid - 4; y <= mid + 4; ++y) {
+		constellation.set(mid - quarter, y, 0xff7f7f7f);
+		constellation.set(mid + quarter, y, 0xff7f7f7f);
+	}
+	float scale = quarter / (rds_amp + 1e-20f);
+	for (const cmplx &p: rds_points) {
+		int x = nearbyint(mid + scale * p.real());
+		int y = nearbyint(mid - scale * p.imag());
+		constellation.set(x, y, 0xff000000 | draw_color);
+		constellation.set(x + 1, y, 0xff000000 | draw_color);
+		constellation.set(x, y + 1, 0xff000000 | draw_color);
+		constellation.set(x + 1, y + 1, 0xff000000 | draw_color);
 	}
 }
 
@@ -594,6 +632,7 @@ void process_input()
 	stereo.fill(draw_color);
 	produce_output();
 	draw_stereo();
+	draw_constellation();
 	draw_multiplex();
 	scope.fill(draw_color);
 	spectrum.fill(draw_color);
@@ -973,6 +1012,26 @@ int multiplex_height()
 int *multiplex_pointer()
 {
 	return multiplex.pixels;
+}
+
+int constellation_length()
+{
+	return constellation.length;
+}
+
+int constellation_width()
+{
+	return constellation.width;
+}
+
+int constellation_height()
+{
+	return constellation.height;
+}
+
+int *constellation_pointer()
+{
+	return constellation.pixels;
 }
 
 int stereo_length()

@@ -70,6 +70,7 @@ function init(value) {
 		image(value.spectrum, wasm.spectrum_pointer(), wasm.spectrum_width(), wasm.spectrum_height()),
 		image(value.spectrogram, wasm.spectrogram_pointer(), wasm.spectrogram_width(), wasm.spectrogram_height()),
 		image(value.stereo, wasm.stereo_pointer(), wasm.stereo_width(), wasm.stereo_height()),
+		image(value.constellation, wasm.constellation_pointer(), wasm.constellation_width(), wasm.constellation_height()),
 		image(value.multiplex, wasm.multiplex_pointer(), wasm.multiplex_width(), wasm.multiplex_height())
 	];
 	const frame = self.requestAnimationFrame ?
