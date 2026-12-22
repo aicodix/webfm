@@ -15,6 +15,8 @@ Copyright 2019 Ahmet Inan <inan@aicodix.de>
 #include "normalize.hh"
 #include "calculus.hh"
 #include "window.hh"
+#include "filter.hh"
+#include "coeffs.hh"
 #include "movext.hh"
 #include "osd.hh"
 
@@ -29,6 +31,17 @@ cmplx input[INPUT];
 cmplx output[BINS];
 float dB_avg[BINS], avg_pwr[BINS];
 DSP::FastFourierTransform<BINS, cmplx, -1> fwd;
+// the STFT of example4: a polyphase filter bank, a window over TAPS times BINS
+// samples, Hann times a sinc with its cutoff one bin away, folded into BINS for
+// each FFT and moved along by BINS. The bins are flat to half a bin off and
+// nothing leaks past one and a half, where a plain window leaks everywhere.
+// Normalized, so a tone of amplitude one still gives a bin of power one.
+static const int TAPS = 3;
+DSP::Hann<float> rf_hann;
+DSP::LowPass2<float> rf_lowpass(1, BINS);
+DSP::Coeffs<TAPS * BINS, float, true> rf_window(&rf_hann, &rf_lowpass);
+// the last TAPS-1 times BINS samples of the block before, then this block
+cmplx rf_input[(TAPS - 1) * BINS + INPUT], rf_folded[BINS];
 
 bool show_rainbow = true;
 int draw_color = 0;
@@ -596,11 +609,19 @@ void process_input()
 		int real(buffer[2*i+0]), imag(buffer[2*i+1]);
 		scope.pixels[scope.width*imag+real] = 0xff000000 | draw_color;
 	}
+	for (int i = 0; i < (TAPS - 1) * BINS; ++i)
+		rf_input[i] = rf_input[INPUT + i];
+	for (int i = 0; i < INPUT; ++i)
+		rf_input[(TAPS - 1) * BINS + i] = input[i];
 	for (int k = 0; k < INPUT; k += BINS) {
-		fwd(output, input + k);
+		for (int i = 0; i < BINS; ++i)
+			rf_folded[i] = rf_window[i] * rf_input[k + i];
+		for (int j = 1; j < TAPS; ++j)
+			for (int i = 0; i < BINS; ++i)
+				rf_folded[i] += rf_window[BINS * j + i] * rf_input[k + BINS * j + i];
+		fwd(output, rf_folded);
 		for (int i = 0; i < BINS; ++i) {
-			float scale = 1.f / BINS;
-			float pwr = norm(scale * output[i]);
+			float pwr = norm(output[i]);
 			avg_pwr[i] = avg_pwr[i] < 0.f ? pwr : DSP::lerp(avg_pwr[i], pwr, 0.1f);
 		}
 	}
