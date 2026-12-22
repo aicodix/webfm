@@ -479,9 +479,11 @@ int rds_line_pos;
 cmplx rds_hist[32];
 // the symbols at the moment of each bit, the last RDS_POINTS of them, for
 // the constellation
-static const int RDS_POINTS = 1024;
+// so many, as a cloud of noise is never quite the same size: the fewer the
+// points, the more it seems to breathe, by 2.5% with 1024, by 1.2% with 4096
+static const int RDS_POINTS = 4096;
 cmplx rds_points[RDS_POINTS];
-int rds_point_pos;
+int rds_point_pos, rds_point_count;
 static const int CONSTELLATION_SIZE = 256;
 Image<int, CONSTELLATION_SIZE, CONSTELLATION_SIZE> constellation;
 long long rds_n;
@@ -556,6 +558,7 @@ void rds_sample(cmplx x, cmplx p)
 		float late = abs(rds_at(rds_next + RDS_EARLY).real());
 		rds_points[rds_point_pos] = symbol;
 		rds_point_pos = (rds_point_pos + 1) % RDS_POINTS;
+		++rds_point_count;
 		float e = (late - early) / (late + early + 1e-20f);
 		rds_next += rds_spb + RDS_TIMING * e;
 		// early-late timing can also settle half a bit off, between two bits,
@@ -617,27 +620,27 @@ void draw_constellation()
 		constellation.set(mid - quarter, y, 0xff7f7f7f);
 		constellation.set(mid + quarter, y, 0xff7f7f7f);
 	}
+	// only the points since tuning, so the last station does not linger
+	int count = min(rds_point_count, RDS_POINTS);
+	int first = (rds_point_pos + RDS_POINTS - count) % RDS_POINTS;
 	// scaled by the mean magnitude of the points it shows, weighted as they
 	// fade, so the picture only zooms as slowly as the points change
 	float amp = 0.f, weights = 0.f;
-	for (int k = 0; k < RDS_POINTS; ++k) {
+	for (int k = 0; k < count; ++k) {
 		float w = float(k + 1);
-		amp += w * abs(rds_points[(rds_point_pos + k) % RDS_POINTS].real());
+		amp += w * abs(rds_points[(first + k) % RDS_POINTS].real());
 		weights += w;
 	}
 	float scale = quarter * weights / (amp + 1e-20f);
 	// the oldest faint and the newest solid, like the phosphor of a scope,
 	// so the cloud changes smoothly instead of points vanishing at once
 	auto stronger = [](int, int, int old, int c) { return unsigned(old) >> 24 >= unsigned(c) >> 24 ? old : c; };
-	for (int k = 0; k < RDS_POINTS; ++k) {
-		const cmplx &p = rds_points[(rds_point_pos + k) % RDS_POINTS];
+	for (int k = 0; k < count; ++k) {
+		const cmplx &p = rds_points[(first + k) % RDS_POINTS];
 		int x = nearbyint(mid + scale * p.real());
 		int y = nearbyint(mid - scale * p.imag());
-		int c = int(unsigned(255 * (k + 1) / RDS_POINTS) << 24) | draw_color;
+		int c = int(unsigned(255 * (k + 1 + RDS_POINTS - count) / RDS_POINTS) << 24) | draw_color;
 		constellation.set(x, y, c, stronger);
-		constellation.set(x + 1, y, c, stronger);
-		constellation.set(x, y + 1, c, stronger);
-		constellation.set(x + 1, y + 1, c, stronger);
 	}
 }
 
@@ -776,6 +779,7 @@ void tuned()
 	blend_restart();
 	rds_amp_count = 0;
 	rds_square_count = -RDS_RATE / 5;
+	rds_point_count = 0;
 }
 
 void change_rf_top(int dB)
