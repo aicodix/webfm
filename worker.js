@@ -394,6 +394,15 @@ const handlers = {
 	gain: gain,
 		// where the automatic gain starts, as found on the last visit
 	agc_start: index => { if (index >= 0 && index < gains.length) agc_index = index; },
+		// tuned to where the automatic gain was found before: start from there
+	agc_jump: index => {
+		if (!agc || !connected || index < 0 || index >= gains.length || index == agc_index)
+			return;
+		agc_index = index;
+		agc_reset();
+		set_gain(index);
+		post("agc", index);
+	},
 	record: record_iq,
 	type: v => wasm.change_type(v),
 	region: v => wasm.change_region(v),

@@ -207,8 +207,11 @@ function on_message(e) {
 		update_status(msg.value);
 		break;
 	case "freq":
+		if (Math.abs(msg.value - current_freq) >= 50000)
+			tuned_since = performance.now();
 		current_freq = msg.value;
 		save_settings({ freq: Math.round(msg.value / 100000) * 100000 });
+		jump_agc();
 		document.getElementById("actual-freq").textContent = msg.value + " Hz";
 		rf_centre.textContent = (msg.value / 1e6).toFixed(3) + " MHz";
 		show_af({ pi: null, af: [] });
@@ -783,8 +786,10 @@ function init_gain(list) {
 	slider.max = gains.length - 1;
 		// keep the gain when changing to another tuner, or from the last visit
 	slider.value = last == undefined ? gains.length >> 1 : gain_index(last);
-	if (settings.agc != undefined)
-		send("agc_start", gain_index(settings.agc));
+	const f = (current_freq / 1e6).toFixed(1);
+	const start = settings.agc_at && settings.agc_at[f] != undefined ? settings.agc_at[f] : settings.agc;
+	if (start != undefined)
+		send("agc_start", gain_index(start));
 	change_gain();
 }
 
@@ -796,12 +801,43 @@ function change_gain() {
 	save_settings(auto ? { auto: true } : { auto: false, gain: gains[index] });
 }
 
+	// the automatic gain found at each frequency, in steps of 0.1 MHz, so
+	// tuning back starts there instead of searching again: the gain depends
+	// on all the stations in the 2.4 MHz around, so on where we are tuned.
+	// Only once tuned there for a while, not while dragging past.
+const AGC_SETTLED = 3000;
+var tuned_since = performance.now();
+
 function show_agc(index) {
 	if (!document.getElementById("gain-auto").checked)
 		return;
 	document.getElementById("gain-slider").value = index;
 	document.getElementById("gain-value").textContent = "auto, " + gains[index] + " dB";
-	save_settings({ agc: gains[index] });
+	const change = { agc: gains[index] };
+	if (performance.now() - tuned_since >= AGC_SETTLED) {
+		const at = Object.assign({}, settings.agc_at);
+		at[(current_freq / 1e6).toFixed(1)] = gains[index];
+		change.agc_at = at;
+	}
+	save_settings(change);
+}
+
+	// a later step of the automatic gain, after settling, counts too
+setInterval(() => {
+	if (connected && document.getElementById("gain-auto").checked && gains.length &&
+			performance.now() - tuned_since >= AGC_SETTLED) {
+		const f = (current_freq / 1e6).toFixed(1);
+		const dB = gains[Number(document.getElementById("gain-slider").value)];
+		if (!settings.agc_at || settings.agc_at[f] != dB)
+			save_settings({ agc_at: Object.assign({}, settings.agc_at, { [f]: dB }) });
+	}
+}, 1000);
+
+function jump_agc() {
+	const f = (current_freq / 1e6).toFixed(1);
+	const dB = settings.agc_at && settings.agc_at[f];
+	if (dB != undefined && document.getElementById("gain-auto").checked && gains.length)
+		send("agc_jump", gain_index(dB));
 }
 
 function manual_gain() {
