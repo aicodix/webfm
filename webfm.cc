@@ -479,7 +479,7 @@ int rds_line_pos;
 cmplx rds_hist[32];
 // the symbols at the moment of each bit, the last RDS_POINTS of them, for
 // the constellation
-static const int RDS_POINTS = 512;
+static const int RDS_POINTS = 1024;
 cmplx rds_points[RDS_POINTS];
 int rds_point_pos;
 static const int CONSTELLATION_SIZE = 256;
@@ -617,19 +617,27 @@ void draw_constellation()
 		constellation.set(mid - quarter, y, 0xff7f7f7f);
 		constellation.set(mid + quarter, y, 0xff7f7f7f);
 	}
-	// scaled by the mean magnitude of the very points it shows, so the picture
-	// only zooms as slowly as the points change, not with every noisy bit
-	float amp = 0.f;
-	for (const cmplx &p: rds_points)
-		amp += abs(p.real());
-	float scale = quarter * RDS_POINTS / (amp + 1e-20f);
-	for (const cmplx &p: rds_points) {
+	// scaled by the mean magnitude of the points it shows, weighted as they
+	// fade, so the picture only zooms as slowly as the points change
+	float amp = 0.f, weights = 0.f;
+	for (int k = 0; k < RDS_POINTS; ++k) {
+		float w = float(k + 1);
+		amp += w * abs(rds_points[(rds_point_pos + k) % RDS_POINTS].real());
+		weights += w;
+	}
+	float scale = quarter * weights / (amp + 1e-20f);
+	// the oldest faint and the newest solid, like the phosphor of a scope,
+	// so the cloud changes smoothly instead of points vanishing at once
+	auto stronger = [](int, int, int old, int c) { return unsigned(old) >> 24 >= unsigned(c) >> 24 ? old : c; };
+	for (int k = 0; k < RDS_POINTS; ++k) {
+		const cmplx &p = rds_points[(rds_point_pos + k) % RDS_POINTS];
 		int x = nearbyint(mid + scale * p.real());
 		int y = nearbyint(mid - scale * p.imag());
-		constellation.set(x, y, 0xff000000 | draw_color);
-		constellation.set(x + 1, y, 0xff000000 | draw_color);
-		constellation.set(x, y + 1, 0xff000000 | draw_color);
-		constellation.set(x + 1, y + 1, 0xff000000 | draw_color);
+		int c = int(unsigned(255 * (k + 1) / RDS_POINTS) << 24) | draw_color;
+		constellation.set(x, y, c, stronger);
+		constellation.set(x + 1, y, c, stronger);
+		constellation.set(x, y + 1, c, stronger);
+		constellation.set(x + 1, y + 1, c, stronger);
 	}
 }
 
