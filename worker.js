@@ -392,6 +392,8 @@ const handlers = {
 	disconnect: disconnect,
 	tune: tune,
 	gain: gain,
+		// where the automatic gain starts, as found on the last visit
+	agc_start: index => { if (index >= 0 && index < gains.length) agc_index = index; },
 	record: record_iq,
 	type: v => wasm.change_type(v),
 	region: v => wasm.change_region(v),
