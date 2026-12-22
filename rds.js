@@ -59,6 +59,8 @@ function RDS(update, log, decode) {
 	var group = [], valid = [];
 	// a character from an unsure block counts once it arrives the same way again
 	var ps_maybe, rt_maybe;
+	// which characters of the RadioText arrived, as a space can also mean not yet
+	var rt_known, rt_complete = false;
 	var ps, ps_seen, rt, rt_ab, rt_seen;
 	var ptyn, ptyn_maybe, ptyn_ab, ptyn_seen;
 	var lps, lps_seen;
@@ -80,6 +82,7 @@ function RDS(update, log, decode) {
 		ps = new Array(8).fill(" ");
 		ps_maybe = new Array(8).fill(null);
 		rt_maybe = new Array(64).fill(null);
+		rt_known = new Array(64).fill(false);
 		ps_seen = 0;
 		rt = new Array(64).fill(" ");
 		rt_ab = -1;
@@ -157,11 +160,24 @@ function RDS(update, log, decode) {
 		"vote question", "vote centre", "reserved", "reserved", "private", "private", "private", "place",
 		"appointment", "identifier", "purchase", "get data"];
 
-	// the RT+ tags with their part of the RadioText, once it arrived
+	// a letter or digit, of any script
+	const WORD = /[\p{L}\p{N}]/u;
+
+	// the RT+ tags with their part of the RadioText, once it arrived. Only those
+	// that start and end at a word boundary, all their characters and those around
+	// them arrived: when the text changes, a tag can land for a moment on the text
+	// before, and then almost always in the middle of a word
 	function tagged() {
 		state.tags = [];
 		for (const [type, start, length] of rtp) {
-			if (!type || start + length >= state.rt.length + 1)
+			const end = start + length + 1;
+			if (!type || end > state.rt.length)
+				continue;
+			if (start > 0 && (!rt_known[start - 1] || WORD.test(state.rt[start - 1])))
+				continue;
+			if (end < state.rt.length ? !rt_known[end] || WORD.test(state.rt[end]) : !rt_complete)
+				continue;
+			if (!rt_known.slice(start, end).every(k => k))
 				continue;
 			const text = state.rt.substr(start, length + 1).trim();
 			if (text)
@@ -243,10 +259,13 @@ function RDS(update, log, decode) {
 	}
 
 	// a character at pos of text, from sure blocks, or unsure ones
-	function put(text, maybe, pos, code, clean) {
+	function put(text, maybe, pos, code, clean, known) {
 		const c = code == 0x0D ? "\r" : char(code);
-		if (clean || maybe[pos] === c)
+		if (clean || maybe[pos] === c) {
 			text[pos] = c;
+			if (known)
+				known[pos] = true;
+		}
 		maybe[pos] = c;
 	}
 
@@ -319,28 +338,34 @@ function RDS(update, log, decode) {
 					// the A/B flag changes with a new text
 				rt.fill(" ");
 				rt_maybe.fill(null);
+				rt_known.fill(false);
 				rt_seen = 0;
 				rt_ab = ab;
 			}
 			if (!version && valid[2] && valid[3]) {
-				put(rt, rt_maybe, 4 * addr, group[2] >> 8, clean && valid[2] == 2);
-				put(rt, rt_maybe, 4 * addr + 1, group[2] & 255, clean && valid[2] == 2);
-				put(rt, rt_maybe, 4 * addr + 2, group[3] >> 8, clean && valid[3] == 2);
-				put(rt, rt_maybe, 4 * addr + 3, group[3] & 255, clean && valid[3] == 2);
+				put(rt, rt_maybe, 4 * addr, group[2] >> 8, clean && valid[2] == 2, rt_known);
+				put(rt, rt_maybe, 4 * addr + 1, group[2] & 255, clean && valid[2] == 2, rt_known);
+				put(rt, rt_maybe, 4 * addr + 2, group[3] >> 8, clean && valid[3] == 2, rt_known);
+				put(rt, rt_maybe, 4 * addr + 3, group[3] & 255, clean && valid[3] == 2, rt_known);
 				rt_seen |= 1 << addr;
 				notes.push("text " + 4 * addr + " " + quote([group[2] >> 8, group[2] & 255, group[3] >> 8, group[3] & 255]));
 			} else if (version && valid[3]) {
-				put(rt, rt_maybe, 2 * addr, group[3] >> 8, clean && valid[3] == 2);
-				put(rt, rt_maybe, 2 * addr + 1, group[3] & 255, clean && valid[3] == 2);
+				put(rt, rt_maybe, 2 * addr, group[3] >> 8, clean && valid[3] == 2, rt_known);
+				put(rt, rt_maybe, 2 * addr + 1, group[3] & 255, clean && valid[3] == 2, rt_known);
 				rt_seen |= 1 << addr;
 				notes.push("text " + 2 * addr + " " + quote([group[3] >> 8, group[3] & 255]));
 			}
 			notes.push("A/B " + "AB"[ab]);
 				// the text up to its end or the first part not seen yet
 			let text = "";
+			rt_complete = true;
 			for (let i = 0; i < 64; ++i) {
-				if (rt[i] == "\r" || !(rt_seen & (1 << (version ? i >> 1 : i >> 2))))
+				if (rt[i] == "\r")
 					break;
+				if (!(rt_seen & (1 << (version ? i >> 1 : i >> 2)))) {
+					rt_complete = false;
+					break;
+				}
 				text += rt[i];
 			}
 			state.rt = text.trimEnd();
