@@ -18,6 +18,7 @@
 #rds-rt { margin-left: 1em; }
 #rds-af { display: flex; flex-wrap: nowrap; gap: 0.3em; align-items: center; height: 2.2em; overflow-x: auto; overflow-y: hidden;
 	scrollbar-width: thin; white-space: nowrap; font-size: smaller; }
+#freq-input { width: 5em; }
 #rds-af button { font-size: inherit; padding: 0.1em 0.4em; flex: none; }
 #rds-af button:disabled { font-weight: bold; }
 #rds-log { max-height: 30em; overflow: auto; margin: 0.5em 0 0; font-size: smaller; }
@@ -63,6 +64,14 @@ on a computer or an Android device.
 <button id="status-bar" disabled>Not connected</button>
 <button id="actual-freq" disabled>Actual frequency</button>
 <button id="record" onclick="record_iq()" disabled title="save 5 seconds of the raw samples, 8-bit I and Q at 2.4 MHz, as rtl_sdr writes them; the name of the file has the frequency and the gain, and &quot;changed&quot; if the automatic gain stepped meanwhile">record IQ</button>
+</fieldset>
+<fieldset>
+<legend>Tune</legend>
+<button onclick="step_freq(-1)" title="0.1 MHz down, or the left arrow key, with shift 1 MHz, or the mouse wheel over the spectrum">&minus;</button>
+<input type="text" inputmode="decimal" id="freq-input" autocomplete="off" size="6" title="type a frequency in MHz and press enter"
+	onkeydown="if (event.key == 'Enter') this.blur()" onchange="tune_to(this.value)">
+<span>MHz</span>
+<button onclick="step_freq(1)" title="0.1 MHz up, or the right arrow key, with shift 1 MHz, or the mouse wheel over the spectrum">+</button>
 </fieldset>
 <fieldset>
 <legend>Favorites</legend>
@@ -212,6 +221,7 @@ function on_message(e) {
 		if (Math.abs(msg.value - current_freq) >= 50000)
 			tuned_since = performance.now();
 		current_freq = msg.value;
+		show_freq();
 		save_settings({ freq: Math.round(msg.value / 100000) * 100000 });
 		jump_agc();
 		document.getElementById("actual-freq").textContent = msg.value + " Hz";
@@ -818,6 +828,7 @@ function load_settings() {
 		rf_centre.textContent = (current_freq / 1e6).toFixed(3) + " MHz";
 		send("tune", settings.freq);
 	}
+	show_freq();
 }
 
 function save_settings(change) {
@@ -906,11 +917,64 @@ var down = false;
 var start_pos;
 var start_freq;
 
+// the FM band, and tuning to a frequency, typed in MHz, or in steps of
+// 0.1 MHz from the nearest one, by buttons, arrow keys or the mouse wheel
+const BAND_LOW = 87500000, BAND_HIGH = 108000000;
+
+	// stepping again before the tuner got there goes on from where it is
+	// going, not from where it still is
+var last_request = { freq: 0, time: -1e9 };
+
+function request_tune(freq) {
+	last_request = { freq: freq, time: performance.now() };
+	send("tune", freq);
+}
+
+function tune_to(mhz) {
+	const freq = Math.round(Number(String(mhz).replace(",", ".")) * 100) * 10000;
+		// outside the band, or no number: back to the tuned one
+	if (!(freq >= BAND_LOW && freq <= BAND_HIGH)) {
+		show_freq(true);
+		return;
+	}
+	request_tune(freq);
+}
+
+function step_freq(steps) {
+	const from = performance.now() - last_request.time < 1000 ? last_request.freq : current_freq;
+	const freq = (Math.round(from / 100000) + steps) * 100000;
+	request_tune(Math.min(Math.max(freq, BAND_LOW), BAND_HIGH));
+}
+
+	// not while typing in it
+function show_freq(always) {
+	const input = document.getElementById("freq-input");
+	if (always || document.activeElement != input)
+		input.value = (current_freq / 1e6).toFixed(Math.round(current_freq / 10000) % 10 ? 2 : 1);
+}
+
+document.addEventListener("keydown", e => {
+	const tag = document.activeElement && document.activeElement.tagName;
+	if (tag == "INPUT" || tag == "SELECT" || tag == "TEXTAREA" || e.ctrlKey || e.altKey || e.metaKey)
+		return;
+	if (e.key == "ArrowLeft" || e.key == "ArrowRight") {
+		step_freq((e.key == "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1));
+		e.preventDefault();
+	}
+});
+
+document.getElementById("rf-names").addEventListener("wheel", e => {
+	if (!e.deltaY)
+		return;
+	step_freq(e.deltaY > 0 ? -1 : 1);
+	e.preventDefault();
+}, { passive: false });
+
 function mouseMove(e) {
 	if (down) {
 		let dist = start_pos - e.clientX;
 		let freq = start_freq + dist * freq_spacing;
-		freq = Math.min(Math.max(freq, 88000000), 108000000);
+		freq = Math.min(Math.max(freq, BAND_LOW), BAND_HIGH);
 		if (Math.abs(freq - current_freq) > freq_spacing)
 			send("tune", freq);
 	}
