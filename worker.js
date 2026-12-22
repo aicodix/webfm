@@ -35,6 +35,8 @@ function flush_rds_log() {
 }
 var current_freq = 106400000;
 var gains = [];
+	// a recording of the raw samples, as rtl_sdr writes them: 8-bit I and Q
+var recording;
 
 function post(type, value) {
 	postMessage({type: type, value: value});
@@ -98,6 +100,8 @@ function feed(id) {
 			return;
 		try {
 			input.set(new Uint8Array(buf, 0, Math.min(buf.byteLength, input.length)));
+			if (recording)
+				record();
 			if (agc)
 				measure();
 			wasm.process_input();
@@ -175,6 +179,7 @@ function stop(text) {
 	connected = false;
 	++session;
 	freq_next = gain_next = undefined;
+	recording = undefined;
 	rds.reset();
 	flush_rds_log();
 	post("connected", false);
@@ -318,6 +323,28 @@ function measure() {
 	}
 }
 
+function record_iq(seconds) {
+	if (!connected || recording)
+		return;
+	const blocks = Math.ceil(seconds * sample_rate * 2 / input.length);
+	recording = { data: new Uint8Array(blocks * input.length), pos: 0,
+		freq: current_freq, gain: gains[agc_index], changed: false };
+}
+
+function record() {
+	const r = recording;
+	if (r.freq != current_freq)
+		r.changed = true;
+	if (gains[agc_index] != r.gain)
+		r.changed = true;
+	r.data.set(input, r.pos);
+	r.pos += input.length;
+	if (r.pos < r.data.length)
+		return;
+	recording = undefined;
+	postMessage({ type: "iq", value: { data: r.data, freq: r.freq, gain: r.gain, changed: r.changed } }, [r.data.buffer]);
+}
+
 // negative index means auto gain
 function gain(index) {
 	agc = index < 0;
@@ -365,6 +392,7 @@ const handlers = {
 	disconnect: disconnect,
 	tune: tune,
 	gain: gain,
+	record: record_iq,
 	type: v => wasm.change_type(v),
 	region: v => wasm.change_region(v),
 	color: v => wasm.change_color(v),

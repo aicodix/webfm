@@ -58,6 +58,7 @@ on a computer or an Android device.
 <button id="device-toggle" onclick="toggle_device(this);">Connect</button>
 <button id="status-bar" disabled>Not connected</button>
 <button id="actual-freq" disabled>Actual frequency</button>
+<button id="record" onclick="record_iq()" disabled title="save 5 seconds of the raw samples, 8-bit I and Q at 2.4 MHz, as rtl_sdr writes them; the name of the file has the frequency and the gain, and &quot;changed&quot; if the automatic gain stepped meanwhile">record IQ</button>
 </fieldset>
 <fieldset id="rds">
 <legend>RDS</legend>
@@ -217,11 +218,16 @@ function on_message(e) {
 	case "agc":
 		show_agc(msg.value);
 		break;
+	case "iq":
+		save_iq(msg.value);
+		break;
 	case "connected":
 		connected = msg.value;
 		document.getElementById("device-toggle").textContent = connected ? "Disconnect" : "Connect";
 		document.getElementById("gain-slider").disabled = !connected;
 		document.getElementById("gain-auto").disabled = !connected;
+		document.getElementById("record").disabled = !connected;
+		document.getElementById("record").textContent = "record IQ";
 		if (!connected)
 			document.getElementById("width").textContent = "";
 		break;
@@ -518,6 +524,25 @@ function save_log() {
 	const link = document.createElement("a");
 	link.href = URL.createObjectURL(blob);
 	link.download = "rds-log.txt";
+	link.click();
+	setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function record_iq() {
+	const button = document.getElementById("record");
+	button.disabled = true;
+	button.textContent = "recording…";
+	send("record", 5);
+}
+
+	// the name says what rtl_sdr would need to make the same: -f and -g
+function save_iq(r) {
+	const button = document.getElementById("record");
+	button.disabled = !connected;
+	button.textContent = "record IQ";
+	const link = document.createElement("a");
+	link.href = URL.createObjectURL(new Blob([r.data]));
+	link.download = "webfm-" + Math.round(r.freq) + "Hz-gain" + r.gain + "dB" + (r.changed ? "-changed" : "") + ".iq";
 	link.click();
 	setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
