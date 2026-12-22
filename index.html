@@ -37,6 +37,10 @@ footer { margin-top: 2em; font-size: smaller; }
 	padding: 0 0.3em; border-radius: 3px; cursor: pointer; user-select: none;
 	background: light-dark(rgba(255, 255, 255, 0.75), rgba(0, 0, 0, 0.6)); color: light-dark(black, white); }
 .names span:hover { outline: 1px solid currentColor; }
+.names span.claimed { font-style: italic; opacity: 0.6; }
+.favorite { display: inline-flex; }
+.favorite button + button { padding: 0 0.3em; }
+.favorite button:disabled { font-weight: bold; }
 .names span::after { content: "\25BE"; position: absolute; left: 50%; top: 1.1em; transform: translateX(-50%); }
 </style>
 </head>
@@ -59,6 +63,12 @@ on a computer or an Android device.
 <button id="status-bar" disabled>Not connected</button>
 <button id="actual-freq" disabled>Actual frequency</button>
 <button id="record" onclick="record_iq()" disabled title="save 5 seconds of the raw samples, 8-bit I and Q at 2.4 MHz, as rtl_sdr writes them; the name of the file has the frequency and the gain, and &quot;changed&quot; if the automatic gain stepped meanwhile">record IQ</button>
+</fieldset>
+<fieldset>
+<legend>Favorites</legend>
+<span id="favorites"></span>
+<button id="favorite-add" onclick="add_favorite()" title="add the tuned frequency to the favorites">+ add</button>
+<button onclick="forget_stations()" title="forget all stations heard and the frequencies they named, but keep the favorites">forget stations</button>
 </fieldset>
 <fieldset id="rds">
 <legend>RDS</legend>
@@ -202,6 +212,7 @@ function on_message(e) {
 		rf_centre.textContent = (msg.value / 1e6).toFixed(3) + " MHz";
 		show_af({ pi: null, af: [] });
 		show_names();
+		show_favorites();
 		break;
 	case "gains":
 		init_gain(msg.value);
@@ -364,23 +375,74 @@ function show_rds(state) {
 	remember_name(state);
 }
 
-// the names of the stations heard, by frequency in steps of 0.1 MHz,
-// the tuned one and those it names as its other frequencies
-const station_names = new Map();
+// What RDS told us, kept in the browser across reloads. heard: by frequency
+// in steps of 0.1 MHz, the programme received there, with its PI and name.
+// programmes: by PI, the name and the other frequencies it names. Those
+// lists name transmitters far away too, and a frequency used here by one
+// programme is often used elsewhere by another, so a frequency heard here
+// always goes by what was heard, and only one never heard here goes by the
+// lists, with all the programmes that name it.
+const STORE = "webfm-stations";
+var heard = new Map(), programmes = new Map(), favorites = [];
 
+function load_stations() {
+	try {
+		const data = JSON.parse(localStorage.getItem(STORE) || "{}");
+		heard = new Map(Object.entries(data.heard || {}));
+		programmes = new Map(Object.entries(data.programmes || {}));
+		favorites = data.favorites || [];
+	} catch (e) {
+		console.log("no stations kept: " + e);
+	}
+}
+
+function save_stations() {
+	try {
+		localStorage.setItem(STORE, JSON.stringify({ heard: Object.fromEntries(heard),
+			programmes: Object.fromEntries(programmes), favorites: favorites }));
+	} catch (e) {
+		console.log("stations not kept: " + e);
+	}
+}
+
+function pi_hex(pi) {
+	return pi.toString(16).toUpperCase().padStart(4, "0");
+}
+
+	// only with a sure PI and the name complete, so a weak signal does not
+	// leave a wrong one behind
 function remember_name(state) {
 	const name = state.ps.trim();
-	if (!state.synced || !name)
+	if (!state.synced || !name || state.pi == null)
 		return;
-	let changed = false;
-	for (const f of [(current_freq / 1e6).toFixed(1), ...af_known]) {
-		if (station_names.get(f) != name) {
-			station_names.set(f, name);
-			changed = true;
-		}
-	}
-	if (changed)
+	const f = (current_freq / 1e6).toFixed(1);
+	const pi = pi_hex(state.pi);
+	const old = heard.get(f), prog = programmes.get(pi);
+	const af = state.af.length ? [...state.af].sort((a, b) => a - b) : prog ? prog.af : [];
+	const changed = !old || old.pi != pi || old.ps != name || !prog || prog.ps != name || prog.af.join() != af.join();
+	heard.set(f, { pi: pi, ps: name, time: Date.now() });
+	programmes.set(pi, { ps: name, af: af });
+	if (changed) {
+		save_stations();
 		show_names();
+		show_favorites();
+	}
+}
+
+	// the name at a frequency: heard here, or else those that name it in their lists
+function name_at(f) {
+	const h = heard.get(f);
+	if (h)
+		return { text: h.ps, heard: true, title: h.ps + ", PI " + h.pi + ", heard on " + f + " MHz" };
+	const claims = [];
+	for (const [pi, p] of programmes)
+		if (p.af.includes(f))
+			claims.push(p);
+	if (!claims.length)
+		return null;
+	const names = [...new Set(claims.map(p => p.ps))];
+	return { text: names.join(" / "), heard: false,
+		title: "not heard here yet, named as another frequency by " + names.join(", ") };
 }
 
 // over the RF spectrum, at the pixel of each frequency in view, a click tunes there.
@@ -389,22 +451,83 @@ const name_labels = new Map();
 
 function show_names() {
 	const box = document.getElementById("rf-names");
-	for (const [f, name] of station_names) {
+	const freqs = new Set(heard.keys());
+	for (const p of programmes.values())
+		p.af.forEach(f => freqs.add(f));
+	for (const [f, span] of name_labels)
+		if (!freqs.has(f)) {
+			span.remove();
+			name_labels.delete(f);
+		}
+	for (const f of freqs) {
+		const pos = 0.5 + (f * 1e6 - current_freq) / sample_rate;
 		let span = name_labels.get(f);
 		if (!span) {
 			span = document.createElement("span");
-			span.title = "tune to " + f + " MHz";
 				// not the start of a drag of the spectrum
 			span.onmousedown = e => e.stopPropagation();
 			span.onclick = () => send("tune", Math.round(f * 10) * 100000);
 			box.appendChild(span);
 			name_labels.set(f, span);
 		}
-		const pos = 0.5 + (f * 1e6 - current_freq) / sample_rate;
-		span.hidden = pos < 0.02 || pos > 0.98;
+		const name = name_at(f);
+		span.hidden = pos < 0.02 || pos > 0.98 || !name;
+		if (!name)
+			continue;
 		span.style.left = canvas_pad + pos * canvas_width + "px";
-		span.textContent = name;
+		span.textContent = name.text;
+		span.title = name.title + ", click to tune";
+		span.classList.toggle("claimed", !name.heard);
 	}
+}
+
+// favorite stations: a button for each, with its name as last heard
+function add_favorite() {
+	const f = (current_freq / 1e6).toFixed(1);
+	if (!favorites.includes(f)) {
+		favorites.push(f);
+		favorites.sort((a, b) => a - b);
+		save_stations();
+	}
+	show_favorites();
+}
+
+function show_favorites() {
+	const box = document.getElementById("favorites");
+	box.replaceChildren();
+	const tuned = (current_freq / 1e6).toFixed(1);
+	for (const f of favorites) {
+		const name = name_at(f);
+		const item = document.createElement("span");
+		item.className = "favorite";
+		const tune = document.createElement("button");
+		tune.textContent = (name ? name.text + " " : "") + f;
+		tune.title = "tune to " + f + " MHz";
+		tune.disabled = f == tuned;
+		tune.onclick = () => send("tune", Math.round(f * 10) * 100000);
+		const remove = document.createElement("button");
+		remove.textContent = "\u00d7";
+		remove.title = "remove " + f + " MHz from the favorites";
+		remove.onclick = () => {
+			favorites = favorites.filter(x => x != f);
+			save_stations();
+			show_favorites();
+		};
+		item.append(tune, remove);
+		box.append(item);
+	}
+	document.getElementById("favorite-add").disabled = favorites.includes(tuned);
+}
+
+	// for moving house, or a list gone wrong: forget all heard, keep the favorites
+function forget_stations() {
+	if (!confirm("Forget all stations heard and their lists of frequencies? The favorites stay."))
+		return;
+	heard.clear();
+	programmes.clear();
+	save_stations();
+	show_names();
+	show_favorites();
 }
 
 // a button for each frequency of the programme, kept across tuning
@@ -417,13 +540,20 @@ var af_shown = "";
 function show_af(state) {
 	if (state.af.length && !state.af.some(f => af_known.has(f)))
 		af_known.clear();
+		// a programme known from an earlier visit, but not this one
+	const known = state.pi != null && programmes.get(pi_hex(state.pi));
+	if (known && known.af.length && !known.af.some(f => af_known.has(f)))
+		af_known.clear();
 	const tuned = (current_freq / 1e6).toFixed(1);
 		// tuned away from the programme, by dragging say
 	if (state.pi == null && af_known.size && !af_known.has(tuned))
 		af_known.clear();
-		// the frequency it was found on too, to hop back
-	if (state.pi != null && state.af.length) {
-		state.af.forEach(f => af_known.add(f));
+		// the frequency it was found on too, to hop back, and what the
+		// programme named on an earlier visit, until its list arrives
+	const prog = state.pi != null && programmes.get(pi_hex(state.pi));
+	const af = state.af.length ? state.af : prog ? prog.af : [];
+	if (state.pi != null && af.length) {
+		af.forEach(f => af_known.add(f));
 		af_known.add(tuned);
 	}
 	const list = [...af_known].sort((a, b) => a - b);
@@ -711,6 +841,10 @@ function toggle_background() {
 const dark_scheme = window.matchMedia("(prefers-color-scheme: dark)");
 dark_scheme.addEventListener("change", e => set_dark_mode(e.matches));
 set_dark_mode(dark_scheme.matches);
+
+load_stations();
+show_names();
+show_favorites();
 
 </script>
 </body>
