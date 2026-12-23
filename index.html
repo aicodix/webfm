@@ -19,6 +19,7 @@
 #rds-texts { height: 6em; font-size: smaller; }
 #rds-texts div { height: 1.5em; line-height: 1.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #rds-texts div.now { font-weight: bold; }
+#rds .cached { opacity: 0.55; font-style: italic; }
 #rds-af { display: flex; flex-wrap: nowrap; gap: 0.3em; align-items: center; height: 2.2em; overflow-x: auto; overflow-y: hidden;
 	scrollbar-width: thin; white-space: nowrap; font-size: smaller; }
 #freq-input { width: 5em; }
@@ -221,8 +222,9 @@ function on_message(e) {
 	case "status":
 		update_status(msg.value);
 		break;
-	case "freq":
-		if (Math.abs(msg.value - current_freq) >= 50000)
+	case "freq": {
+		const moved = Math.abs(msg.value - current_freq) >= 50000;
+		if (moved)
 			tuned_since = performance.now();
 		current_freq = msg.value;
 		show_freq();
@@ -230,10 +232,15 @@ function on_message(e) {
 		jump_agc();
 		document.getElementById("actual-freq").textContent = msg.value + " Hz";
 		rf_centre.textContent = (msg.value / 1e6).toFixed(3) + " MHz";
-		show_af({ pi: null, af: [] });
+			// what was heard here last time, until RDS arrives
+		if (moved)
+			show_rds(null);
+		else
+			show_af({ pi: null, af: [] });
 		show_names();
 		show_favorites();
 		break;
+	}
 	case "gains":
 		init_gain(msg.value);
 		break;
@@ -344,17 +351,19 @@ var rds_state;
 const RDS_TEXTS = 4;
 var rds_texts = [], rds_texts_pi = null, rds_texts_count = 0;
 
-function show_texts(state) {
-	if (!state || state.pi != rds_texts_pi) {
-		rds_texts = [];
-		rds_texts_pi = state ? state.pi : null;
+function show_texts(state, pi, cache) {
+	if (pi != rds_texts_pi) {
+			// another programme: what it sent last time, until it sends again
+		rds_texts = cache && cache.texts ? cache.texts.map((text, i) => ({ text: text, first: i - 100, last: i - 100, cached: true })) : [];
+		rds_texts_pi = pi;
 	}
 	if (state && state.rt_done && state.rt) {
 		const known = rds_texts.find(t => t.text == state.rt);
 		if (known) {
 			known.last = ++rds_texts_count;
+			known.cached = false;
 		} else {
-			rds_texts.push({ text: state.rt, first: rds_texts_count, last: ++rds_texts_count });
+			rds_texts.push({ text: state.rt, first: rds_texts_count, last: ++rds_texts_count, cached: false });
 			if (rds_texts.length > RDS_TEXTS)
 				rds_texts.splice(rds_texts.indexOf(rds_texts.reduce((a, b) => a.last < b.last ? a : b)), 1);
 		}
@@ -368,24 +377,92 @@ function show_texts(state) {
 		if (line.textContent != text)
 			line.textContent = text;
 		line.title = text;
-		line.classList.toggle("now", !!lines[i] && state && text == state.rt);
+		line.classList.toggle("now", !!lines[i] && !!state && text == state.rt);
+		line.classList.toggle("cached", !!lines[i] && lines[i].cached);
 	});
 }
 
+// What each programme sent, by PI, kept with the stations across reloads,
+// so tuning to one shows at once what it sent last time, faint, with when,
+// and each part replaced as it arrives again. A few hundred bytes each, as
+// RDS has little room: 8 characters of name, 64 of text, and so on.
+const RDS_CACHED = ["ps", "rt", "pty", "tp", "lps", "ptyn", "ms", "stereo", "ecc", "tags", "others", "apps"];
+var cache_save_timer;
+
+function has_value(v) {
+	return v != null && v !== "" && v !== false && !(Array.isArray(v) && !v.length);
+}
+
+function update_cache(state) {
+	const prog = state.synced && state.pi != null && programmes.get(pi_hex(state.pi));
+	if (!prog)
+		return;
+	const rds = prog.rds || {};
+	for (const key of RDS_CACHED)
+		if (has_value(state[key]) && (key != "rt" || state.rt_done))
+			rds[key] = state[key];
+	rds.texts = [...rds_texts].sort((a, b) => a.first - b.first).map(t => t.text);
+	rds.time = Date.now();
+	prog.rds = rds;
+		// not on every group, at most every few seconds
+	if (!cache_save_timer)
+		cache_save_timer = setTimeout(() => { cache_save_timer = undefined; save_stations(); }, 5000);
+}
+
+	// the programme last heard at the tuned frequency, until RDS tells its PI
+function tuned_pi() {
+	const h = heard.get((current_freq / 1e6).toFixed(1));
+	return h ? parseInt(h.pi, 16) : null;
+}
+
+function when(time) {
+	const d = new Date(time), now = new Date();
+	const hm = two(d.getHours()) + ":" + two(d.getMinutes());
+	return d.toDateString() == now.toDateString() ? hm : d.getDate() + "." + (d.getMonth() + 1) + ". " + hm;
+}
+
 function show_rds(state) {
-	show_texts(state);
 	rds_state = state;
+	const live = state && (state.synced || state.ps) ? state : null;
+	const pi = live && live.pi != null ? live.pi : connected ? tuned_pi() : null;
+	const prog = pi != null && programmes.get(pi_hex(pi));
+	const cache = prog && prog.rds;
+	show_texts(live, pi, cache);
+	if (live)
+		update_cache(live);
 	const ps = document.getElementById("rds-ps");
 	const rt = document.getElementById("rds-rt");
 	const info = document.getElementById("rds-info");
-	if (!state || !state.synced && !state.ps) {
+	const extra = document.getElementById("rds-more");
+	if (!live && !cache) {
 		ps.textContent = connected ? "no RDS" : "";
-		rt.textContent = info.textContent = "";
+		rt.textContent = info.textContent = extra.textContent = "";
+		ps.classList.remove("cached");
+		rt.classList.remove("cached");
+		extra.classList.remove("cached");
 		return;
 	}
+		// what arrived now, and the rest from last time
+	const stale = new Set();
+	state = Object.assign({ synced: false, ok: 0, pi: pi, ps: "", rt: "", tags: [], others: [], apps: [], af: [] }, live);
+	if (cache)
+		for (const key of RDS_CACHED)
+			if (!has_value(state[key]) && has_value(cache[key])) {
+				state[key] = cache[key];
+				stale.add(key);
+			}
+		// a text still arriving that begins as the one of last time, where its
+		// characters are known yet: that one, until it is done
+	if (live && live.rt && !live.rt_done && cache && cache.rt && [...live.rt].every((c, i) => c == cache.rt[i] || c == " ")) {
+		state.rt = cache.rt;
+		stale.add("rt");
+	}
+	state.pi = pi;
 	ps.textContent = state.ps || "\u2026";
+	ps.classList.toggle("cached", stale.has("ps"));
 	rt.textContent = state.rt;
 	rt.title = state.rt || "RadioText";
+	rt.classList.toggle("cached", stale.has("rt"));
 	const parts = [];
 	if (state.pty) {
 		const names = document.getElementById("region").value == "2" ? pty_rbds : pty_rds;
@@ -401,7 +478,9 @@ function show_rds(state) {
 		parts.push(two(local.getUTCHours()) + ":" + two(local.getUTCMinutes()) +
 			" UTC" + (hours < 0 ? "\u2212" : "+") + Math.abs(hours));
 	}
-	parts.push(state.synced ? state.ok + "% blocks" : "lost");
+	parts.push(live ? state.synced ? state.ok + "% blocks" : "lost" : "no RDS yet");
+	if (stale.size)
+		parts.push("partly from " + when(cache.time) + (live ? ", updating" : ""));
 	info.textContent = parts.join(" \u00b7 ");
 	const more = [];
 	if (state.running) {
@@ -426,10 +505,12 @@ function show_rds(state) {
 		more.push("other network " + other.pi.toString(16).toUpperCase().padStart(4, "0") + (other.ps ? " " + other.ps.trim() : ""));
 	if (state.apps.length)
 		more.push("applications: " + state.apps.join(", "));
-	const extra = document.getElementById("rds-more");
 	extra.textContent = extra.title = more.join(" \u00b7 ");
-	show_af(state);
-	remember_name(state);
+	extra.classList.toggle("cached", ["tags", "lps", "ptyn", "ms", "stereo", "ecc", "others", "apps"].some(k => stale.has(k)));
+		// the frequencies it named last time too, until it names them again
+	show_af({ pi: pi, af: live ? live.af : [] });
+	if (live)
+		remember_name(live);
 }
 
 // What RDS told us, kept in the browser across reloads. heard: by frequency
@@ -481,7 +562,8 @@ function remember_name(state) {
 	const af = state.af.length ? [...state.af].sort((a, b) => a - b) : prog ? prog.af : [];
 	const changed = !old || old.pi != pi || old.ps != name || !prog || prog.ps != name || prog.af.join() != af.join();
 	heard.set(f, { pi: pi, ps: name, time: Date.now() });
-	programmes.set(pi, { ps: name, af: af });
+		// keeping what else is kept for it, its RDS of last time
+	programmes.set(pi, Object.assign(prog || {}, { ps: name, af: af }));
 	if (changed) {
 		save_stations();
 		show_names();
