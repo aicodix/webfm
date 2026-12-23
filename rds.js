@@ -96,7 +96,7 @@ function RDS(update, log, decode) {
 		oda = new Map();
 		rtp = [];
 		eon = new Map();
-		state = { synced: false, ok: 0, pi: null, ps: "", rt: "", pty: null, tp: false, ta: false, ms: null, time: null,
+		state = { synced: false, ok: 0, pi: null, ps: "", rt: "", rt_done: false, pty: null, tp: false, ta: false, ms: null, time: null,
 			af: [], ptyn: "", lps: "", ecc: null, lang: null, stereo: null, apps: [], tags: [], running: false, others: [] };
 		changed();
 		if (log)
@@ -369,6 +369,8 @@ function RDS(update, log, decode) {
 				text += rt[i];
 			}
 			state.rt = text.trimEnd();
+				// all of it arrived, and every character for sure
+			state.rt_done = rt_complete && rt_known.slice(0, text.length).every(k => k);
 			tagged();
 		} else if (type == 3 && !version && valid[2] && valid[3]) {
 			const target = b & 31;

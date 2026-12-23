@@ -16,6 +16,9 @@
 .rds-line:first-of-type { height: 2em; line-height: 2em; font-size: inherit; }
 #rds-ps { display: inline-block; width: 8ch; font-family: monospace; font-size: 1.4em; font-weight: bold; white-space: pre; vertical-align: bottom; }
 #rds-rt { margin-left: 1em; }
+#rds-texts { height: 6em; font-size: smaller; }
+#rds-texts div { height: 1.5em; line-height: 1.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#rds-texts div.now { font-weight: bold; }
 #rds-af { display: flex; flex-wrap: nowrap; gap: 0.3em; align-items: center; height: 2.2em; overflow-x: auto; overflow-y: hidden;
 	scrollbar-width: thin; white-space: nowrap; font-size: smaller; }
 #freq-input { width: 5em; }
@@ -82,6 +85,7 @@ on a computer or an Android device.
 <fieldset id="rds">
 <legend>RDS</legend>
 <div class="rds-line"><span id="rds-ps" title="the name of the station"></span><span id="rds-rt" title="RadioText"></span></div>
+<div id="rds-texts" title="the texts the station sent lately, in the order they first came, the one it is sending now in bold: many send a piece of music as several, title, composer and performers"></div>
 <div class="rds-line" id="rds-info"></div>
 <div class="rds-line" id="rds-more"></div>
 <div id="rds-af" title="the frequencies of this programme the station names, kept while hopping between them"></div>
@@ -332,7 +336,44 @@ const pty_rbds = ["", "News", "Information", "Sports", "Talk", "Rock", "Classic 
 
 var rds_state;
 
+// The last texts of a station together, as many send a piece of music as
+// several in a row, title, composer and performers, each of which alone
+// reads like a fragment. Only texts that arrived complete and sure, the
+// four heard most lately, in the order they first came, so the lines stay
+// put while the station goes round them.
+const RDS_TEXTS = 4;
+var rds_texts = [], rds_texts_pi = null, rds_texts_count = 0;
+
+function show_texts(state) {
+	if (!state || state.pi != rds_texts_pi) {
+		rds_texts = [];
+		rds_texts_pi = state ? state.pi : null;
+	}
+	if (state && state.rt_done && state.rt) {
+		const known = rds_texts.find(t => t.text == state.rt);
+		if (known) {
+			known.last = ++rds_texts_count;
+		} else {
+			rds_texts.push({ text: state.rt, first: rds_texts_count, last: ++rds_texts_count });
+			if (rds_texts.length > RDS_TEXTS)
+				rds_texts.splice(rds_texts.indexOf(rds_texts.reduce((a, b) => a.last < b.last ? a : b)), 1);
+		}
+	}
+	const box = document.getElementById("rds-texts");
+	const lines = [...rds_texts].sort((a, b) => a.first - b.first);
+	while (box.children.length < RDS_TEXTS)
+		box.append(document.createElement("div"));
+	[...box.children].forEach((line, i) => {
+		const text = lines[i] ? lines[i].text : "";
+		if (line.textContent != text)
+			line.textContent = text;
+		line.title = text;
+		line.classList.toggle("now", !!lines[i] && state && text == state.rt);
+	});
+}
+
 function show_rds(state) {
+	show_texts(state);
 	rds_state = state;
 	const ps = document.getElementById("rds-ps");
 	const rt = document.getElementById("rds-rt");
