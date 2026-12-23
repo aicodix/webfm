@@ -60,7 +60,7 @@ function RDS(update, log, decode) {
 	// a character from an unsure block counts once it arrives the same way again
 	var ps_maybe, rt_maybe;
 	// which characters of the RadioText arrived, as a space can also mean not yet
-	var rt_known, rt_complete = false;
+	var rt_known, ps_known, rt_complete = false;
 	var ps, ps_seen, rt, rt_ab, rt_seen;
 	var ptyn, ptyn_maybe, ptyn_ab, ptyn_seen;
 	var lps, lps_seen;
@@ -83,6 +83,7 @@ function RDS(update, log, decode) {
 		ps_maybe = new Array(8).fill(null);
 		rt_maybe = new Array(64).fill(null);
 		rt_known = new Array(64).fill(false);
+		ps_known = new Array(8).fill(false);
 		ps_seen = 0;
 		rt = new Array(64).fill(" ");
 		rt_ab = -1;
@@ -96,7 +97,7 @@ function RDS(update, log, decode) {
 		oda = new Map();
 		rtp = [];
 		eon = new Map();
-		state = { synced: false, ok: 0, pi: null, ps: "", rt: "", rt_done: false, pty: null, tp: false, ta: false, ms: null, time: null,
+		state = { synced: false, ok: 0, pi: null, ps: "", ps_view: "", rt: "", rt_view: "", rt_done: false, pty: null, tp: false, ta: false, ms: null, time: null,
 			af: [], ptyn: "", lps: "", ecc: null, lang: null, stereo: null, apps: [], tags: [], running: false, others: [] };
 		changed();
 		if (log)
@@ -300,9 +301,11 @@ function RDS(update, log, decode) {
 				state.ta = !!(b & 0x10);
 				state.ms = (b & 8) ? "music" : "speech";
 			}
-			put(ps, ps_maybe, 2 * addr, group[3] >> 8, clean && valid[3] == 2);
-			put(ps, ps_maybe, 2 * addr + 1, group[3] & 255, clean && valid[3] == 2);
+			put(ps, ps_maybe, 2 * addr, group[3] >> 8, clean && valid[3] == 2, ps_known);
+			put(ps, ps_maybe, 2 * addr + 1, group[3] & 255, clean && valid[3] == 2, ps_known);
 			ps_seen |= 1 << addr;
+				// as far as known, with a NUL for each character not known yet
+			state.ps_view = ps.map((c, i) => ps_known[i] ? c : "\0").join("");
 				// the name once all four parts arrived
 			if (ps_seen == 15)
 				state.ps = ps.join("");
@@ -369,6 +372,15 @@ function RDS(update, log, decode) {
 				text += rt[i];
 			}
 			state.rt = text.trimEnd();
+				// as far as any part arrived, with a NUL for each character not known yet
+			const size = version ? 2 : 4;
+			let view = "";
+			for (let i = 0; i < 64 && rt_seen >> Math.floor(i / size); ++i) {
+				if (rt_known[i] && rt[i] == "\r")
+					break;
+				view += rt_known[i] ? rt[i] : "\0";
+			}
+			state.rt_view = rt_complete ? view.trimEnd() : view;
 				// all of it arrived, and every character for sure
 			state.rt_done = rt_complete && rt_known.slice(0, text.length).every(k => k);
 			tagged();

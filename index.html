@@ -15,7 +15,8 @@
 .rds-line { height: 1.5em; line-height: 1.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: smaller; }
 .rds-line:first-of-type { height: 2em; line-height: 2em; font-size: inherit; }
 #rds-ps { display: inline-block; width: 8ch; font-family: monospace; font-size: 1.4em; font-weight: bold; white-space: pre; vertical-align: bottom; }
-#rds-rt { margin-left: 1em; }
+#rds-rt { margin-left: 1em; font-family: monospace; white-space: pre; }
+#rds .gap { opacity: 0.35; }
 #rds-texts { height: 6em; font-size: smaller; }
 #rds-texts div { height: 1.5em; line-height: 1.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #rds-texts div.now { font-weight: bold; }
@@ -421,6 +422,25 @@ function when(time) {
 	return d.toDateString() == now.toDateString() ? hm : d.getDate() + "." + (d.getMonth() + 1) + ". " + hm;
 }
 
+	// in a fixed width, every character where it will be, and the ones not
+	// arrived yet as faint underscores, as each piece of RDS says where it goes
+function show_chars(element, text) {
+	if (element.dataset.view === text)
+		return;
+	element.dataset.view = text;
+	element.replaceChildren();
+	for (const run of text.match(/\0+|[^\0]+/g) || []) {
+		if (run[0] == "\0") {
+			const gap = document.createElement("span");
+			gap.className = "gap";
+			gap.textContent = "_".repeat(run.length);
+			element.append(gap);
+		} else {
+			element.append(run);
+		}
+	}
+}
+
 function show_rds(state) {
 	rds_state = state;
 	const live = state && (state.synced || state.ps) ? state : null;
@@ -435,8 +455,9 @@ function show_rds(state) {
 	const info = document.getElementById("rds-info");
 	const extra = document.getElementById("rds-more");
 	if (!live && !cache) {
-		ps.textContent = connected ? "no RDS" : "";
-		rt.textContent = info.textContent = extra.textContent = "";
+		show_chars(ps, connected ? "no RDS" : "");
+		show_chars(rt, "");
+		info.textContent = extra.textContent = "";
 		ps.classList.remove("cached");
 		rt.classList.remove("cached");
 		extra.classList.remove("cached");
@@ -458,9 +479,9 @@ function show_rds(state) {
 		stale.add("rt");
 	}
 	state.pi = pi;
-	ps.textContent = state.ps || "\u2026";
+	show_chars(ps, stale.has("ps") || !live ? state.ps : live.ps_view || "\0".repeat(8));
 	ps.classList.toggle("cached", stale.has("ps"));
-	rt.textContent = state.rt;
+	show_chars(rt, stale.has("rt") || !live ? state.rt : live.rt_view || "");
 	rt.title = state.rt || "RadioText";
 	rt.classList.toggle("cached", stale.has("rt"));
 	const parts = [];
