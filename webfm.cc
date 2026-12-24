@@ -990,6 +990,12 @@ void change_mpx_top(int dB)
 	mpx_top = dB;
 }
 
+// how far the station reaches either side of its frequency: the IF filter
+int station_cutoff()
+{
+	return cur_cutoff;
+}
+
 // the stereo width of the blend in percent, -1 in mono
 int blend_width()
 {

@@ -246,6 +246,8 @@ function on_message(e) {
 		if (drag)
 			drag_moved(msg.value.freq);
 		dongle_freq = msg.value.freq;
+		if (msg.value.fit)
+			station_fit = msg.value.fit;
 			// where the dongle really is, which can be a little from where the picture is
 		const tuner = msg.value.tuner != null ? msg.value.tuner : dongle_freq;
 		const khz = Math.round((current_freq - tuner) / 1000);
@@ -1075,10 +1077,12 @@ function manual_gain() {
 // band it stays at the edge and the dongle moves along. Dragging anything else moves the
 // dongle, and the spectrum with the rectangle follows the mouse: the
 // station stays, and the dongle only goes where the station is within
-// STATION_FIT of its centre, so the rectangle stops at the edge, until
+// station_fit of its centre, its IF filter still within the dongle's band,
+// so the rectangle stops at the edge, until
 // back in range.
 var drag = null;
-const RECT_HALF = 100000, STATION_FIT = 900000;
+	// from the worker, for the bandwidth of the station
+var station_fit = 1100000;
 
 // the FM band, and tuning to a frequency, typed in MHz, or in steps of
 // 0.1 MHz from the nearest one, by buttons, arrow keys or the mouse wheel
@@ -1159,7 +1163,7 @@ function mouseMove(e) {
 			send("tune", Math.round(freq));
 		return;
 	}
-	const dongle = Math.min(Math.max(drag.dongle - hz, drag.station - STATION_FIT), drag.station + STATION_FIT);
+	const dongle = Math.min(Math.max(drag.dongle - hz, drag.station - station_fit), drag.station + station_fit);
 	if (Math.abs(dongle - drag.sent) < freq_spacing)
 		return;
 	drag.sent = dongle;
@@ -1183,7 +1187,7 @@ function mouseDown(e) {
 	const canvas = document.getElementById("spectrogram");
 	const scale = canvas.getBoundingClientRect().width / (canvas_width + 2 * canvas_pad) || 1;
 		// at least a few pixels wide to catch, as with NFM
-	const half = Math.max(RECT_HALF / sample_rate, 6 / (canvas_width * scale));
+	const half = Math.max((sample_rate / 2 - station_fit) / sample_rate, 6 / (canvas_width * scale));
 	drag = { x: e.clientX, last_x: e.clientX, station: current_freq, dongle: dongle_freq, sent: dongle_freq,
 		hz_per_px: freq_spacing / scale,
 		station_only: pos != null && Math.abs(pos - station_pos) <= half };

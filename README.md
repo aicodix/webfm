@@ -18,8 +18,9 @@ at its frequency. The dongle and the station are tuned separately:
   and the dongle moves along.
 - Drag anywhere else to move the dongle beside the station. The station
   stays, with its RDS and stereo, and the dongle only goes as far as the
-  station stays in its band, 0.9 MHz either side, so the rectangle stops at
-  the edge until the mouse is back in range.
+  station stays in its band, with its whole bandwidth, 1.1 MHz either side
+  with WFM, so the rectangle stops at the edge until the mouse is back in
+  range.
 - Typing a frequency, the &minus; and + buttons, the arrow keys, the mouse
   wheel over the spectrum and the favorites tune the station. Within the
   band, the dongle stays where it is, a little beyond, it moves along so

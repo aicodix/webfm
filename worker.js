@@ -210,12 +210,15 @@ var freq_busy = false;
 var freq_next;
 
 // The station and the dongle: the module shifts the station from where the
-// dongle is to the middle. A new station within STATION_FIT of the dongle's
-// centre only moves the shift, without tuning. One a little beyond, as when
+// dongle is to the middle. A new station whose IF filter is still within the
+// dongle's band, station_fit() from its centre, 1.1 MHz with WFM, only moves
+// the shift, without tuning. One a little beyond, as when
 // dragging the rectangle or stepping past the edge, takes the dongle along,
 // so the station stays at the edge, and only for one farther away does the
 // dongle go to the station.
-const STATION_FIT = 900000;
+function station_fit() {
+	return sample_rate / 2 - wasm.station_cutoff();
+}
 var dongle_freq = null;
 
 function tune(freq) {
@@ -226,11 +229,11 @@ function tune(freq) {
 	rds.reset();
 	flush_rds_log();
 	const shown = shown_dongle();
-	if (!freq_busy && dongle_freq != null && Math.abs(freq - dongle_freq) <= STATION_FIT) {
+	if (!freq_busy && dongle_freq != null && Math.abs(freq - dongle_freq) <= station_fit()) {
 		set_station(freq);
-	} else if (shown != null && Math.abs(freq - shown) <= 2 * STATION_FIT) {
+	} else if (shown != null && Math.abs(freq - shown) <= 2 * station_fit()) {
 			// near: the picture follows, the dongle when the mouse rests
-		dongle_desired = Math.abs(freq - shown) <= STATION_FIT ? shown : freq - Math.sign(freq - shown) * STATION_FIT;
+		dongle_desired = Math.abs(freq - shown) <= station_fit() ? shown : freq - Math.sign(freq - shown) * station_fit();
 		post("freq", freq);
 		post_dongle();
 		drag_move();
@@ -253,7 +256,7 @@ var dongle_desired = null, follow_timer = null;
 function tune_at(value) {
 	if (!connected)
 		return;
-	const dongle = Math.round(Math.min(Math.max(value.dongle, value.station - STATION_FIT), value.station + STATION_FIT));
+	const dongle = Math.round(Math.min(Math.max(value.dongle, value.station - station_fit()), value.station + station_fit()));
 	if (value.station != current_freq) {
 		current_freq = value.station;
 		rds.reset();
@@ -287,7 +290,7 @@ function shown_dongle() {
 
 function post_dongle() {
 	const dongle = shown_dongle();
-	post("dongle", { freq: dongle, shift: current_freq - dongle, tuner: dongle_freq });
+	post("dongle", { freq: dongle, shift: current_freq - dongle, tuner: dongle_freq, fit: station_fit() });
 	update_view();
 }
 
@@ -385,7 +388,7 @@ function move_dongle(freq, dongle) {
 			if (freq_next != undefined) {
 				const next = freq_next;
 				freq_next = undefined;
-				if (Math.abs(current_freq - dongle_freq) <= STATION_FIT && next.dongle == dongle_freq)
+				if (Math.abs(current_freq - dongle_freq) <= station_fit() && next.dongle == dongle_freq)
 					set_station(current_freq);
 				else
 					move_dongle(next.freq, next.dongle);
@@ -568,7 +571,12 @@ const handlers = {
 		post("agc", index);
 	},
 	record: record_iq,
-	type: v => wasm.change_type(v),
+	type: v => {
+		wasm.change_type(v);
+			// another bandwidth: another margin to the edge
+		if (connected && dongle_freq != null)
+			post_dongle();
+	},
 	region: v => wasm.change_region(v),
 	color: v => wasm.change_color(v),
 	rainbow: () => wasm.toggle_rainbow(),
