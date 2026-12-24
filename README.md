@@ -7,6 +7,55 @@ Supported tuners: Elonics E4000 and Rafael Micro R820T.
 
 Try it here: <https://aicodix.github.io/webfm/>
 
+## Tuning
+
+The RF spectrum shows the 2.4 MHz the dongle receives, around its centre,
+and the station as a faint rectangle, as wide as the IF filter, with a line
+at its frequency. The dongle and the station are tuned separately:
+
+- Drag the rectangle, in the spectrum or the waterfall, to tune. The station
+  follows the mouse, and once it would leave the band, the dongle jumps to
+  the stable centre nearest to it.
+- Drag anywhere else to move the dongle beside the station, from one stable
+  centre to the next. The station stays, with its RDS and stereo, and the
+  dongle only goes as far as the station stays in its band, so the
+  rectangle stops at the edge until the mouse is back in range.
+- Typing a frequency, the &minus; and + buttons, the arrow keys, the mouse
+  wheel over the spectrum and the favorites tune the station. Within the
+  band, the dongle stays where it is, otherwise it goes to the stable centre
+  nearest to the station.
+
+The tuner button shows where the dongle is and how far the station is from
+it.
+
+Why: a strong station outside the 2.4 MHz still reaches the tuner's mixer,
+as its preselection rolls off slowly, and what the mixer and the IF stage
+make of it can land on a weak station. With the dongle on 103.8 MHz at full
+gain, a station 2.6 MHz above was there at 104.45 MHz, clean but with three
+times its deviation: the third harmonic of where it fell in the IF. Its
+audio was in the station on 103.8 MHz too. Where such products land
+depends on where the dongle is, so moving the dongle beside the station,
+while listening, finds a centre where they fall elsewhere. Less gain helps
+as well, as the third harmonic falls by 3 dB for every dB less.
+
+Stable centres are where the tuner's oscillator needs little or no
+fraction, so it is as clean as its crystal, without the spurs of a long
+pattern of its sigma-delta modulator. The steps setting chooses how many
+bits of a fraction it may have:
+
+| Steps | R820T | E4000 |
+|-------|-------|-------|
+| whole | 1.8 MHz, the sigma-delta modulator off | 0.9 MHz |
+| 1/2   | 900 kHz  | 450 kHz  |
+| 1/4   | 450 kHz  | 225 kHz  |
+| 1/8   | 225 kHz  | 112.5 kHz |
+| 1/16  | 112.5 kHz | 56.25 kHz |
+
+The default is 1/8. Above about 107 MHz the R820T's mixer divider halves,
+and so does the number of its centres. The E4000 has no IF, so close to its
+centre there is the DC of the mixer: the finer its steps, the closer a
+station can end up to it when the dongle goes to the nearest centre.
+
 ## Build
 
 Needs Clang and LLD with the WebAssembly target, the
