@@ -244,36 +244,6 @@ function R820T(i2c) {
 			.then(() => writeRegMask(0x09, 0x00, 0x3f));
 	}
 
-	// the mixer divider for the frequency of the oscillator, as setPll chooses it
-	function mixDivider(freq) {
-		let freqKHz = Math.round(freq / 1000);
-		for (let mixDiv = 2; mixDiv <= 64; mixDiv *= 2)
-			if (((freqKHz * mixDiv) >= VCO_MIN) && ((freqKHz * mixDiv) < VCO_MAX))
-				return mixDiv;
-		return 64;
-	}
-
-	// The oscillator with a fraction of at most bits bits: the VCO at a
-	// multiple of twice the crystal divided by 2^bits, in steps of
-	// 2 * 28.8 MHz / mixDiv / 2^bits, 1.8 MHz in most of the FM band without
-	// a fraction, where the sigma-delta modulator is off, 0.9 MHz with one
-	// bit and so on. The one nearest to freq.
-	function stableFrequency(freq, bits) {
-		// near where the divider changes, the nearest can be in the steps of the other
-		let best = 0;
-		for (let d of [mixDivider(freq) / 2, mixDivider(freq), mixDivider(freq) * 2]) {
-			let step = 2 * XTAL_FREQ / d / (1 << bits);
-			for (let stable of [Math.floor(freq / step) * step, Math.ceil(freq / step) * step])
-				if (mixDivider(stable) == d && Math.abs(stable - freq) < Math.abs(best - freq))
-					best = stable;
-		}
-		return best;
-	}
-
-	function stableStep(freq, bits) {
-		return 2 * XTAL_FREQ / mixDivider(freq) / (1 << bits);
-	}
-
 	function setPll(freq) {
 		let freqKHz = Math.round(freq / 1000);
 		let mixDiv = 2;
@@ -388,8 +358,6 @@ function R820T(i2c) {
 		powerUp: powerUp,
 		shutDown: shutDown,
 		setFrequency: setFrequency,
-		stableFrequency: stableFrequency,
-		stableStep: stableStep,
 		setAutoGain: setAutoGain,
 		getGains: getGains,
 		setManualGain: setManualGain

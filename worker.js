@@ -181,7 +181,8 @@ function stop(text) {
 	connected = false;
 	++session;
 	freq_next = gain_next = undefined;
-	dongle_freq = shift_pending = module_station = null;
+	dongle_freq = module_station = null;
+	shifts_pending = [];
 	recording = undefined;
 	rds.reset();
 	flush_rds_log();
@@ -206,18 +207,12 @@ if (navigator.usb) {
 var freq_busy = false;
 var freq_next;
 
-// The station and the dongle: the dongle only on centres where the tuner's
-// oscillator needs a fraction of at most fraction_bits bits, none for 0,
-// and the module shifts the station from there to the middle. A new station within STATION_FIT of the dongle's
+// The station and the dongle: the module shifts the station from where the
+// dongle is to the middle. A new station within STATION_FIT of the dongle's
 // centre only moves the shift, without tuning, otherwise the dongle goes to
-// the stable centre nearest to it, at most 0.9 MHz away.
+// the station.
 const STATION_FIT = 900000;
 var dongle_freq = null;
-var fraction_bits = 3;
-
-function stable(freq) {
-	return rtl.stableFrequency(freq, fraction_bits);
-}
 
 function tune(freq) {
 	current_freq = freq;
@@ -229,17 +224,15 @@ function tune(freq) {
 	if (!freq_busy && dongle_freq != null && Math.abs(freq - dongle_freq) <= STATION_FIT)
 		set_station(freq);
 	else
-		move_dongle(freq, stable(freq));
+		move_dongle(freq, freq);
 }
 
-// the dongle at another stable centre beside the station, as dragged: the
-// same station, and none where it would not fit
+// the dongle beside the station, as dragged: the same station, and no
+// farther than it fits
 function tune_at(value) {
 	if (!connected)
 		return;
-	const dongle = stable(value.dongle);
-	if (Math.abs(value.station - dongle) > STATION_FIT)
-		return;
+	const dongle = Math.round(Math.min(Math.max(value.dongle, value.station - STATION_FIT), value.station + STATION_FIT));
 	if (value.station != current_freq) {
 		current_freq = value.station;
 		rds.reset();
@@ -249,15 +242,17 @@ function tune_at(value) {
 }
 
 function post_dongle() {
-	post("dongle", { freq: dongle_freq, shift: current_freq - dongle_freq, step: rtl.stableStep(dongle_freq, fraction_bits) });
+	post("dongle", { freq: dongle_freq, shift: current_freq - dongle_freq });
 }
 
 // another station, the dongle staying: at once, unless the blocks in flight
 // are still from where the dongle was before
 function set_station(freq) {
-	if (shift_pending) {
-		shift_pending.shift = freq - dongle_freq;
-		shift_pending.station = freq;
+	if (shifts_pending.length) {
+		for (const pending of shifts_pending) {
+			pending.shift = freq - pending.dongle;
+			pending.station = freq;
+		}
 	} else {
 		module_shift(freq, freq - dongle_freq);
 	}
@@ -266,8 +261,9 @@ function set_station(freq) {
 }
 
 // the blocks already in flight still hold the old frequency, so the module
-// takes the new shift only with the first block from the new one
-var shift_pending = null;
+// takes the new shift only with the first block from the new one, each move
+// counting its own blocks, as while dragging the next comes before that
+var shifts_pending = [];
 	// the station the module has, which only starts over for another one,
 	// not when only the dongle moved beside it
 var module_station = null;
@@ -280,11 +276,13 @@ function module_shift(station, shift) {
 }
 
 function shift_block() {
-	if (!shift_pending || --shift_pending.blocks > 0)
-		return;
-	wasm.moved();
-	module_shift(shift_pending.station, shift_pending.shift);
-	shift_pending = null;
+	for (const pending of shifts_pending)
+		--pending.blocks;
+	while (shifts_pending.length && shifts_pending[0].blocks <= 0) {
+		const pending = shifts_pending.shift();
+		wasm.moved();
+		module_shift(pending.station, pending.shift);
+	}
 }
 
 function move_dongle(freq, dongle) {
@@ -296,7 +294,7 @@ function move_dongle(freq, dongle) {
 	rtl.setCenterFrequency(dongle)
 		.then(actual => {
 			dongle_freq = actual;
-			shift_pending = { shift: current_freq - actual, blocks: transfers, station: current_freq };
+			shifts_pending.push({ dongle: actual, shift: current_freq - actual, blocks: transfers, station: current_freq });
 			post("freq", current_freq);
 			post_dongle();
 		}, handle_error)
@@ -474,17 +472,6 @@ const handlers = {
 	disconnect: disconnect,
 	tune: tune,
 	tune_at: tune_at,
-		// the bits of the fraction the dongle's centres may have: on another
-		// setting, to the nearest centre allowed now
-	fraction_bits: bits => {
-		fraction_bits = bits;
-		if (!connected || dongle_freq == null || freq_busy)
-			return;
-		if (stable(dongle_freq) == dongle_freq)
-			post_dongle();
-		else
-			move_dongle(current_freq, stable(current_freq));
-	},
 	gain: gain,
 	log: on => { log_on = on; if (!on) rds_log.length = 0; },
 		// where the automatic gain starts, as found on the last visit

@@ -15,15 +15,14 @@ at its frequency. The dongle and the station are tuned separately:
 
 - Drag the rectangle, in the spectrum or the waterfall, to tune. The station
   follows the mouse, and once it would leave the band, the dongle jumps to
-  the stable centre nearest to it.
-- Drag anywhere else to move the dongle beside the station, from one stable
-  centre to the next. The station stays, with its RDS and stereo, and the
-  dongle only goes as far as the station stays in its band, so the
-  rectangle stops at the edge until the mouse is back in range.
+  the station.
+- Drag anywhere else to move the dongle beside the station. The station
+  stays, with its RDS and stereo, and the dongle only goes as far as the
+  station stays in its band, 0.9 MHz either side, so the rectangle stops at
+  the edge until the mouse is back in range.
 - Typing a frequency, the &minus; and + buttons, the arrow keys, the mouse
   wheel over the spectrum and the favorites tune the station. Within the
-  band, the dongle stays where it is, otherwise it goes to the stable centre
-  nearest to the station.
+  band, the dongle stays where it is, otherwise it goes to the station.
 
 The tuner button shows where the dongle is and how far the station is from
 it.
@@ -37,24 +36,6 @@ audio was in the station on 103.8 MHz too. Where such products land
 depends on where the dongle is, so moving the dongle beside the station,
 while listening, finds a centre where they fall elsewhere. Less gain helps
 as well, as the third harmonic falls by 3 dB for every dB less.
-
-Stable centres are where the tuner's oscillator needs little or no
-fraction, so it is as clean as its crystal, without the spurs of a long
-pattern of its sigma-delta modulator. The steps setting chooses how many
-bits of a fraction it may have:
-
-| Steps | R820T | E4000 |
-|-------|-------|-------|
-| whole | 1.8 MHz, the sigma-delta modulator off | 0.9 MHz |
-| 1/2   | 900 kHz  | 450 kHz  |
-| 1/4   | 450 kHz  | 225 kHz  |
-| 1/8   | 225 kHz  | 112.5 kHz |
-| 1/16  | 112.5 kHz | 56.25 kHz |
-
-The default is 1/8. Above about 107 MHz the R820T's mixer divider halves,
-and so does the number of its centres. The E4000 has no IF, so close to its
-centre there is the DC of the mixer: the finer its steps, the closer a
-station can end up to it when the dongle goes to the nearest centre.
 
 ## Build
 
@@ -95,11 +76,9 @@ make check                  # checks version.js against version.mjs
 
 - `index.html`: the controls, nothing else runs on the page itself
 - `worker.js`: owns the dongle, the WebAssembly module and the canvases. The
-  dongle is only tuned to centres where the tuner's oscillator needs a
-  fraction of few bits, or none, as the steps setting allows: without one
-  every 1.8 MHz with the R820T and 0.9 MHz with the E4000, with 1/8 every
-  225 and 112.5 kHz. The module shifts the station from there, so tuning
-  within the band moves only the shift
+  dongle and the station are tuned separately, and the module shifts the
+  station from where the dongle is, so tuning within the band moves only
+  the shift
 - `audio.js`: an audio worklet that plays the samples and follows the clock
   drift between the dongle and the sound card
 - `e4000.js`, `r820t.js`, `rtl2832u.js`: tuner and USB drivers
