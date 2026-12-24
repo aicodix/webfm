@@ -209,8 +209,10 @@ var freq_next;
 
 // The station and the dongle: the module shifts the station from where the
 // dongle is to the middle. A new station within STATION_FIT of the dongle's
-// centre only moves the shift, without tuning, otherwise the dongle goes to
-// the station.
+// centre only moves the shift, without tuning. One a little beyond, as when
+// dragging the rectangle or stepping past the edge, takes the dongle along,
+// so the station stays at the edge, and only for one farther away does the
+// dongle go to the station.
 const STATION_FIT = 900000;
 var dongle_freq = null;
 
@@ -221,8 +223,13 @@ function tune(freq) {
 		// maybe another station
 	rds.reset();
 	flush_rds_log();
+	const dongle = dongle_target != null ? dongle_target : dongle_freq;
 	if (!freq_busy && dongle_freq != null && Math.abs(freq - dongle_freq) <= STATION_FIT)
 		set_station(freq);
+	else if (dongle != null && Math.abs(freq - dongle) <= STATION_FIT)
+		move_dongle(freq, dongle);
+	else if (dongle != null && Math.abs(freq - dongle) <= 2 * STATION_FIT)
+		move_dongle(freq, freq - Math.sign(freq - dongle) * STATION_FIT);
 	else
 		move_dongle(freq, freq);
 }
@@ -244,6 +251,7 @@ function tune_at(value) {
 function post_dongle() {
 	const dongle = dongle_target != null ? dongle_target : dongle_freq;
 	post("dongle", { freq: dongle, shift: current_freq - dongle });
+	update_view();
 }
 
 // where the dongle is going, and where the blocks the module has now come
@@ -252,7 +260,9 @@ function post_dongle() {
 var dongle_target = null, data_dongle = null;
 
 function update_view() {
-	wasm.set_view(dongle_target != null && data_dongle != null ? dongle_target - data_dongle : 0);
+	const dongle = dongle_target != null ? dongle_target : dongle_freq;
+	wasm.set_view(dongle_target != null && data_dongle != null ? dongle_target - data_dongle : 0,
+		dongle != null ? current_freq - dongle : 0);
 }
 
 // another station, the dongle staying: at once, unless the blocks in flight

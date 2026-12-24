@@ -14,15 +14,16 @@ and the station as a faint rectangle, as wide as the IF filter, with a line
 at its frequency. The dongle and the station are tuned separately:
 
 - Drag the rectangle, in the spectrum or the waterfall, to tune. The station
-  follows the mouse, and once it would leave the band, the dongle jumps to
-  the station.
+  follows the mouse, and once it would leave the band, it stays at the edge
+  and the dongle moves along.
 - Drag anywhere else to move the dongle beside the station. The station
   stays, with its RDS and stereo, and the dongle only goes as far as the
   station stays in its band, 0.9 MHz either side, so the rectangle stops at
   the edge until the mouse is back in range.
 - Typing a frequency, the &minus; and + buttons, the arrow keys, the mouse
   wheel over the spectrum and the favorites tune the station. Within the
-  band, the dongle stays where it is, otherwise it goes to the station.
+  band, the dongle stays where it is, a little beyond, it moves along so
+  the station stays at the edge, and farther away it goes to the station.
 
 The tuner button shows where the dongle is and how far the station is from
 it.

@@ -351,11 +351,15 @@ void set_shift(int hz)
 // for about 0.14 s: the RF spectrum, the waterfall and the rectangle are
 // drawn view_hz farther up already, where it is going, so they follow the
 // mouse at once, with nothing where the old blocks have no spectrum.
-int view_hz;
+// The rectangle is drawn from what the worker set last, marker_hz from the
+// dongle's centre where it is going, not from the shift of the blocks now,
+// so it stays put while the dongle moves along.
+int view_hz, marker_hz;
 
-void set_view(int hz)
+void set_view(int view, int marker)
 {
-	view_hz = hz;
+	view_hz = view;
+	marker_hz = marker;
 }
 
 DSP::BiquadCascade<cmplx, float, 2> iflp;
@@ -821,7 +825,7 @@ void process_input()
 		--hold_wait;
 	float dB_max = rf_top, dB_min = rf_top - RF_SPAN;
 		// the station: its IF filter faintly, its frequency as a line
-	int station_bin = BINS/2 + int(nearbyint(float(shift_hz - view_hz) * BINS / cur_irate));
+	int station_bin = BINS/2 + int(nearbyint(float(marker_hz) * BINS / cur_irate));
 	int station_width = int(nearbyint(float(cur_cutoff) * BINS / cur_irate));
 	for (int b = station_bin - station_width; b <= station_bin + station_width; ++b)
 		spectrum.vline(b, 0x207f7f7f);
