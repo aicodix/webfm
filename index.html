@@ -805,7 +805,7 @@ function add_log(entry) {
 				log_lines.pop();
 		}
 	} else {
-		const blocks = entry.blocks.map((b, i) => entry.valid[i] ? b.toString(16).toUpperCase().padStart(4, "0") + (entry.valid[i] == 1 ? "*" : " ") : "---- ").join("");
+		const blocks = entry.blocks.map((b, i) => entry.valid[i] ? b.toString(16).toUpperCase().padStart(4, "0") + (entry.valid[i] < 3 ? "*" : " ") : "---- ").join("");
 		const name = entry.name || "??";
 		const body = name.padEnd(4) + blocks + " " + entry.notes.join(" \u00b7 ");
 		fresh = !log_seen.has(body);

@@ -23,8 +23,9 @@ function RDS(update, log, decode) {
 	// by the margin of the best codeword over the next and its cost, 32 being about one clean bit:
 	// a block that costs more than COST, or has a margin below LOST, looks like noise or a slip,
 	// below USE it is too unsure to read, and from SURE on, at no more than SURE_COST,
-	// it is sure enough for the flags, lists and numbers
-	const COST = 32, LOST = 8, USE = 16, SURE = 96, SURE_COST = 16;
+	// it is sure enough for the flags, lists and numbers, and from FAIR on, at no more than SURE_COST,
+	// for the characters of the name and the texts, which are seen and come again
+	const COST = 32, LOST = 8, USE = 16, FAIR = 48, SURE = 96, SURE_COST = 16;
 
 	// the check word of 16 data bits, before adding the offset, for finding the blocks before sync
 	function check(data) {
@@ -73,9 +74,14 @@ function RDS(update, log, decode) {
 	// the other networks of EON, by their PI
 	var eon;
 	var state;
-	// what twice arrived sure: the PI, and TP and PTY of block B, which help decode the blocks after
+	// what twice arrived in fair blocks: the PI, and TP and PTY of block B, which help decode the blocks after
 	var known_pi, pi_guess, pi_times, known_b, b_guess, b_times;
 	const B_KNOWN = 0x07E0;
+	// the soft bits of each segment of the name and the text, added up over its repeats, by the A/B flag
+	// too, as long as the blocks fit what was added up: at most SUM_MAX, then halved, as if older ones
+	// faded, and started afresh when a block fits it worse by CHANGED, about two clean bits, than its own best
+	var sums;
+	const SUM_MAX = 16, CHANGED = 64;
 
 	function reset() {
 		word = 0;
@@ -108,6 +114,7 @@ function RDS(update, log, decode) {
 		known_b = null;
 		b_guess = null;
 		b_times = 0;
+		sums = new Map();
 		state = { synced: false, ok: 0, pi: null, ps: "", ps_view: "", rt: "", rt_view: "", rt_done: false, pty: null, tp: false, ta: false, ms: null, time: null,
 			af: [], ptyn: "", lps: "", ecc: null, lang: null, stereo: null, apps: [], tags: [], running: false, others: [] };
 		changed();
@@ -281,7 +288,7 @@ function RDS(update, log, decode) {
 		maybe[pos] = c;
 	}
 
-	// valid: 0 for a block not received, 1 for one fit to read, 2 for a sure one
+	// valid: 0 for a block not received, 1 for one fit to read, 2 for a fair one, 3 for a sure one
 	function parse() {
 		const entry = { blocks: group.slice(), valid: valid.slice(), name: "", notes: [] };
 		if (!valid[1]) {
@@ -294,16 +301,16 @@ function RDS(update, log, decode) {
 		const type = b >> 12, version = (b >> 11) & 1;
 		const name = type + (version ? "B" : "A");
 		entry.name = name;
-		const clean = valid[1] == 2;
+		const clean = valid[1] == 3, fair = valid[1] >= 2;
 			// block B says what the group is and where its parts go, so a sure one for the flags,
-			// and for anything to count at once
+			// and a fair one for characters to count at once
 		if (clean) {
 			state.tp = !!(b & 0x400);
 			state.pty = (b >> 5) & 31;
 		}
-		if (valid[0] == 2)
+		if (valid[0] == 3)
 			state.pi = group[0];
-		else if (clean && version && valid[2] == 2)
+		else if (clean && version && valid[2] == 3)
 			state.pi = group[2];
 		const app = oda.get(2 * type + version);
 		if (type == 0 && valid[3]) {
@@ -312,8 +319,8 @@ function RDS(update, log, decode) {
 				state.ta = !!(b & 0x10);
 				state.ms = (b & 8) ? "music" : "speech";
 			}
-			put(ps, ps_maybe, 2 * addr, group[3] >> 8, clean && valid[3] == 2, ps_known);
-			put(ps, ps_maybe, 2 * addr + 1, group[3] & 255, clean && valid[3] == 2, ps_known);
+			put(ps, ps_maybe, 2 * addr, group[3] >> 8, fair && valid[3] >= 2, ps_known);
+			put(ps, ps_maybe, 2 * addr + 1, group[3] & 255, fair && valid[3] >= 2, ps_known);
 			ps_seen |= 1 << addr;
 				// as far as known, with a NUL for each character not known yet
 			state.ps_view = ps.map((c, i) => ps_known[i] ? c : "\0").join("");
@@ -329,15 +336,15 @@ function RDS(update, log, decode) {
 			if (addr == 3 && clean)
 				state.stereo = !!(b & 4);
 			if (!version && valid[2])
-				alternatives(group[2], clean && valid[2] == 2, notes);
+				alternatives(group[2], clean && valid[2] == 3, notes);
 		} else if (type == 1 && !version && valid[2]) {
 			const variant = (group[2] >> 12) & 7;
 			if (variant == 0) {
-				if (clean && valid[2] == 2)
+				if (clean && valid[2] == 3)
 					state.ecc = group[2] & 255;
 				notes.push("country code " + (group[2] & 255).toString(16).toUpperCase().padStart(2, "0"));
 			} else if (variant == 3) {
-				if (clean && valid[2] == 2)
+				if (clean && valid[2] == 3)
 					state.lang = group[2] & 0xFFF;
 				notes.push("language " + (group[2] & 0xFFF).toString(16).toUpperCase());
 			} else {
@@ -348,7 +355,7 @@ function RDS(update, log, decode) {
 					String(group[3] & 63).padStart(2, "0"));
 		} else if (type == 2) {
 			const ab = (b >> 4) & 1, addr = b & 15;
-			if (ab != rt_ab && clean) {
+			if (ab != rt_ab && fair) {
 					// the A/B flag changes with a new text
 				rt.fill(" ");
 				rt_maybe.fill(null);
@@ -357,15 +364,15 @@ function RDS(update, log, decode) {
 				rt_ab = ab;
 			}
 			if (!version && valid[2] && valid[3]) {
-				put(rt, rt_maybe, 4 * addr, group[2] >> 8, clean && valid[2] == 2, rt_known);
-				put(rt, rt_maybe, 4 * addr + 1, group[2] & 255, clean && valid[2] == 2, rt_known);
-				put(rt, rt_maybe, 4 * addr + 2, group[3] >> 8, clean && valid[3] == 2, rt_known);
-				put(rt, rt_maybe, 4 * addr + 3, group[3] & 255, clean && valid[3] == 2, rt_known);
+				put(rt, rt_maybe, 4 * addr, group[2] >> 8, fair && valid[2] >= 2, rt_known);
+				put(rt, rt_maybe, 4 * addr + 1, group[2] & 255, fair && valid[2] >= 2, rt_known);
+				put(rt, rt_maybe, 4 * addr + 2, group[3] >> 8, fair && valid[3] >= 2, rt_known);
+				put(rt, rt_maybe, 4 * addr + 3, group[3] & 255, fair && valid[3] >= 2, rt_known);
 				rt_seen |= 1 << addr;
 				notes.push("text " + 4 * addr + " " + quote([group[2] >> 8, group[2] & 255, group[3] >> 8, group[3] & 255]));
 			} else if (version && valid[3]) {
-				put(rt, rt_maybe, 2 * addr, group[3] >> 8, clean && valid[3] == 2, rt_known);
-				put(rt, rt_maybe, 2 * addr + 1, group[3] & 255, clean && valid[3] == 2, rt_known);
+				put(rt, rt_maybe, 2 * addr, group[3] >> 8, fair && valid[3] >= 2, rt_known);
+				put(rt, rt_maybe, 2 * addr + 1, group[3] & 255, fair && valid[3] >= 2, rt_known);
 				rt_seen |= 1 << addr;
 				notes.push("text " + 2 * addr + " " + quote([group[3] >> 8, group[3] & 255]));
 			}
@@ -400,12 +407,12 @@ function RDS(update, log, decode) {
 			const target_name = (target >> 1) + (target & 1 ? "B" : "A");
 			const aid = group[3];
 			const what = APPS.get(aid) || "application " + hex(aid);
-			if (clean && valid[3] == 2 && target) {
+			if (clean && valid[3] == 3 && target) {
 				oda.set(target, aid);
 				state.apps = [...new Set([...oda.values()].map(a => APPS.get(a) || "AID " + hex(a)))];
 			}
 			notes.push(what + (target ? " in group " + target_name : " in 3A only") + ", message " + hex(group[2]));
-		} else if (type == 4 && !version && clean && valid[2] == 2 && valid[3] == 2) {
+		} else if (type == 4 && !version && clean && valid[2] == 3 && valid[3] == 3) {
 			const mjd = ((b & 3) << 15) | (group[2] >> 1);
 			const hour = ((group[2] & 1) << 4) | (group[3] >> 12);
 			const minute = (group[3] >> 6) & 63;
@@ -417,25 +424,25 @@ function RDS(update, log, decode) {
 			}
 		} else if (type == 10 && !version && valid[2] && valid[3]) {
 			const ab = (b >> 4) & 1, addr = b & 1;
-			if (ab != ptyn_ab && clean) {
+			if (ab != ptyn_ab && fair) {
 				ptyn.fill(" ");
 				ptyn_maybe.fill(null);
 				ptyn_seen = 0;
 				ptyn_ab = ab;
 			}
 			const codes = [group[2] >> 8, group[2] & 255, group[3] >> 8, group[3] & 255];
-			codes.forEach((code, i) => put(ptyn, ptyn_maybe, 4 * addr + i, code, clean && valid[i < 2 ? 2 : 3] == 2));
+			codes.forEach((code, i) => put(ptyn, ptyn_maybe, 4 * addr + i, code, fair && valid[i < 2 ? 2 : 3] >= 2));
 			ptyn_seen |= 1 << addr;
 			if (ptyn_seen == 3)
 				state.ptyn = ptyn.join("").trim();
 			notes.push("programme type name " + addr + " " + quote(codes));
 		} else if (type == 14 && valid[3]) {
-			other_network(b, group[2], group[3], version, clean && valid[2] == 2 && valid[3] == 2, notes);
+			other_network(b, group[2], group[3], version, clean && valid[2] == 3 && valid[3] == 3, notes);
 		} else if (type == 15 && !version && !app && valid[2] && valid[3]) {
 				// the long name, 32 bytes of UTF-8, only from sure blocks
 			const addr = b & 7;
 			const bytes = [group[2] >> 8, group[2] & 255, group[3] >> 8, group[3] & 255];
-			if (clean && valid[2] == 2 && valid[3] == 2) {
+			if (clean && valid[2] == 3 && valid[3] == 3) {
 				lps.set(bytes, 4 * addr);
 				lps_seen |= 1 << addr;
 				let end = lps.indexOf(0x0D);
@@ -449,7 +456,7 @@ function RDS(update, log, decode) {
 		if (app) {
 			notes.push(APPS.get(app) || "application " + hex(app));
 			if (app == 0x4BD7 && valid[2] && valid[3])
-				radiotext_plus(b, group[2], group[3], clean && valid[2] == 2 && valid[3] == 2, notes);
+				radiotext_plus(b, group[2], group[3], clean && valid[2] == 3 && valid[3] == 3, notes);
 		} else if (GROUPS.has(name)) {
 			notes.push(GROUPS.get(name));
 		}
@@ -458,10 +465,10 @@ function RDS(update, log, decode) {
 		changed();
 	}
 
-	function block(type, data, clean) {
+	function block(type, data, clean, fair) {
 		const pos = POSITION[type];
 		group[pos] = data;
-		valid[pos] = clean ? 2 : 1;
+		valid[pos] = clean ? 3 : fair ? 2 : 1;
 		if (pos == 3) {
 			parse();
 			valid.fill(0);
@@ -477,13 +484,16 @@ function RDS(update, log, decode) {
 		return 0;
 	}
 
-	// a sure block: the PI or TP and PTY it has, once twice the same, help from then on
+	// a fair block: the PI or TP and PTY it has, once twice the same, help from then on
 	function learn(type, data) {
 		if (type == A || type == CP) {
 			pi_times = data === pi_guess ? pi_times + 1 : 1;
 			pi_guess = data;
-			if (pi_times >= 2)
+			if (pi_times >= 2) {
+				if (known_pi !== null && known_pi !== data)
+					sums.clear();
 				known_pi = data;
+			}
 		} else if (type == B) {
 			const b = data & B_KNOWN;
 			b_times = b === b_guess ? b_times + 1 : 1;
@@ -497,6 +507,58 @@ function RDS(update, log, decode) {
 		for (let i = 0; i < 26; ++i)
 			block_soft[i] = softs[(soft_pos + i) % 26];
 		return decode(block_soft, OFFSETS[first], second < 0 ? -1 : OFFSETS[second], known(first), second < 0 ? 0 : known(second));
+	}
+
+	// the segment a block of the name or the text carries, as a fair block B said, or null
+	function segment(type) {
+		if (valid[1] < 2)
+			return null;
+		const b = group[1], kind = b >> 12, version = (b >> 11) & 1;
+		if (kind == 0 && type == D)
+			return "ps" + (b & 3);
+		if (kind == 2 && (type == D || type == C && !version))
+			return "rt" + version + ((b >> 4) & 1) + (b & 15) + (type == C ? "c" : "d");
+		return null;
+	}
+
+	// the soft weight that disagrees with the codeword of data as a block of type
+	function cost_of(data, type, soft) {
+		const codeword = (data << 10 | check(data)) ^ OFFSETS[type];
+		let cost = 0;
+		for (let i = 0; i < 26; ++i)
+			if (((codeword >> (25 - i)) & 1) != (soft[i] < 0))
+				cost += Math.abs(soft[i]);
+		return cost;
+	}
+
+	// the block decoded from its repeats added up, if it fits them, and itself added
+	function repeated(key, type, result) {
+		let sum = sums.get(key);
+		if (!sum)
+			sums.set(key, sum = { soft: new Int32Array(26), n: 0 });
+		if (sum.n) {
+				// what the repeats so far say, against what this block says alone
+			const mean = new Int8Array(26);
+			for (let i = 0; i < 26; ++i)
+				mean[i] = Math.max(-127, Math.min(127, Math.round(sum.soft[i] / sum.n)));
+			const before = decode(mean, OFFSETS[type], -1, 0, 0) & 0xFFFF;
+			if (cost_of(before, type, block_soft) - cost_of(result & 0xFFFF, type, block_soft) > CHANGED) {
+				sum.soft.fill(0);
+				sum.n = 0;
+			} else {
+				for (let i = 0; i < 26; ++i)
+					mean[i] = Math.max(-127, Math.min(127, Math.round((sum.soft[i] + block_soft[i]) / (sum.n + 1))));
+				result = decode(mean, OFFSETS[type], -1, 0, 0);
+			}
+		}
+		for (let i = 0; i < 26; ++i)
+			sum.soft[i] += block_soft[i];
+		if (++sum.n >= SUM_MAX) {
+			for (let i = 0; i < 26; ++i)
+				sum.soft[i] = Math.round(sum.soft[i] / 2);
+			sum.n /= 2;
+		}
+		return result;
 	}
 
 	// before sync, with the PI known: the last 26 bits as block A or C' of it, if they cost at most COST
@@ -543,7 +605,8 @@ function RDS(update, log, decode) {
 					log({ event: "synced" });
 				valid.fill(0);
 				const result = decode_block(type, -1);
-				block(type, data, data === known_pi || ((result >>> 17) & 255) >= SURE && ((result >>> 25) & 63) <= SURE_COST);
+				const margin = (result >>> 17) & 255, cost = (result >>> 25) & 63, known = data === known_pi;
+				block(type, data, known || margin >= SURE && cost <= SURE_COST, known || margin >= FAIR && cost <= SURE_COST);
 				expected = NEXT[type];
 				bits = 0;
 				changed();
@@ -557,23 +620,27 @@ function RDS(update, log, decode) {
 			return;
 		bits = 0;
 			// every block through the ordered statistics in the module, for the block we expect,
-			// block C or C' as a sure block B said, or both if it was not sure
+			// block C or C' as a fair block B said, or both if it was not fair
 		let first = expected, second = expected == C ? CP : -1;
-		if (expected == C && valid[1] == 2) {
+		if (expected == C && valid[1] >= 2) {
 			first = (group[1] >> 11) & 1 ? CP : C;
 			second = -1;
 		}
-		const result = decode_block(first, second);
+		let result = decode_block(first, second);
+		const key = second < 0 ? segment(first) : null;
+		if (key !== null)
+			result = repeated(key, first, result);
 		const margin = (result >>> 17) & 255, cost = (result >>> 25) & 63, found = result >>> 31;
 		const data = result & 0xFFFF;
 		const lost = !found && (cost > COST || margin < LOST);
 		const type = lost || !found && margin < USE ? -1 : result & 0x10000 ? second : first;
 		const clean = found || margin >= SURE && cost <= SURE_COST;
-		if (clean && !found)
+		const fair = found || margin >= FAIR && cost <= SURE_COST;
+		if (fair && !found)
 			learn(type, data);
 		const bad = count(type >= 0, lost);
 		if (type >= 0)
-			block(type, data, clean);
+			block(type, data, clean, fair);
 		else if (POSITION[expected] == 3) {
 			if (valid.some(v => v))
 				parse();

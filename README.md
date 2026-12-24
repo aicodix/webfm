@@ -51,7 +51,8 @@ make check                  # checks version.js against version.mjs
 - `e4000.js`, `r820t.js`, `rtl2832u.js`: tuner and USB drivers
 - `rds.js`: block sync and the groups of RDS, with the module decoding every
   block from its soft bits and from what is known already: the PI, which it
-  looks for in blocks A and C', and TP and PTY in block B
+  looks for in blocks A and C', and TP and PTY in block B. The segments of
+  the name and the text are also decoded from their repeats added up
 - `version.js`, `blake2s.js`: the fingerprint shown in the footer
 
 They only talk through messages, so no `SharedArrayBuffer` and no special
