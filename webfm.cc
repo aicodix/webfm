@@ -823,11 +823,11 @@ void rds_clear()
 	rds_count = 0;
 }
 
-// Every block, decoded with ordered statistics from its soft bits: the best two
-// codewords for each offset it could have, how far the best beats the next, and
+// Every block, decoded with ordered statistics from its soft bits: the best
+// codeword for each offset it could have, how far it beats the next best, and
 // how much soft weight the best had to flip, 32 being about one clean bit.
 // A block that slipped by a bit is a random word, which costs more to fit.
-CODE::OrderedStatisticsListDecoder<26, 16, 2, 2> rds_osd;
+CODE::OrderedStatisticsDecoder<26, 16, 2> rds_osd;
 int8_t rds_genmat[26 * 16];
 signed char rds_block[26];
 bool rds_genmat_done;
@@ -846,8 +846,9 @@ signed char *rds_block_pointer()
 	return rds_block;
 }
 
-// the best two for an offset: their data and how well they fit the soft bits, and all there is to fit
-int rds_try(int offset, int *data, int *fit)
+// the best for an offset: its data, how well it fits the soft bits and how far
+// it beats the next best, and all there is to fit
+int rds_try(int offset, int *data, int *fit, int *dist)
 {
 	int8_t soft[26];
 	int total = 0;
@@ -855,18 +856,15 @@ int rds_try(int offset, int *data, int *fit)
 		soft[i] = i >= 16 && (offset >> (25 - i)) & 1 ? -rds_block[i] : rds_block[i];
 		total += abs(soft[i]);
 	}
-	int rank[2];
-	uint8_t hard[8];
-	rds_osd(rank, hard, soft, rds_genmat);
-	for (int l = 0; l < 2; ++l) {
-		data[l] = 0;
-		fit[l] = 0;
-		for (int i = 0; i < 26; ++i) {
-			int b = (hard[4 * l + i / 8] >> (7 - i % 8)) & 1;
-			if (i < 16)
-				data[l] = data[l] << 1 | b;
-			fit[l] += b ? -soft[i] : soft[i];
-		}
+	uint8_t hard[4];
+	*dist = rds_osd(hard, soft, rds_genmat);
+	*data = 0;
+	*fit = 0;
+	for (int i = 0; i < 26; ++i) {
+		int b = (hard[i / 8] >> (7 - i % 8)) & 1;
+		if (i < 16)
+			*data = *data << 1 | b;
+		*fit += b ? -soft[i] : soft[i];
 	}
 	return total;
 }
@@ -883,21 +881,16 @@ int rds_decode(int first, int second)
 		}
 		rds_genmat_done = true;
 	}
-	int data[4], fit[4] = { 0, 0, -10000, -10000 }, total[2] = { 0, 0 };
-	total[0] = rds_try(first, data, fit);
+	int data[2], fit[2] = { 0, -10000 }, dist[2] = { 0, 0 }, total[2] = { 0, 0 };
+	total[0] = rds_try(first, data, fit, dist);
 	if (second >= 0)
-		total[1] = rds_try(second, data + 2, fit + 2);
-	int best = 0;
-	for (int i = 1; i < 4; ++i)
-		if (fit[i] > fit[best])
-			best = i;
-	int next = -10000;
-	for (int i = 0; i < 4; ++i)
-		if (i != best && fit[i] > next)
-			next = fit[i];
+		total[1] = rds_try(second, data + 1, fit + 1, dist + 1);
+	int best = fit[1] > fit[0];
+	// the next best of all is the next best for the same offset or the best for the other
+	int next = max(fit[best] - dist[best], fit[!best]);
 	int margin = min(fit[best] - next, 255);
-	int cost = min((total[best / 2] - fit[best]) / 2, 127);
-	return data[best] | (best >= 2 ? 65536 : 0) | margin << 17 | cost << 25;
+	int cost = min((total[best] - fit[best]) / 2, 127);
+	return data[best] | best << 16 | margin << 17 | cost << 25;
 }
 
 void consumed_output(int len)
