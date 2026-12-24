@@ -338,6 +338,13 @@ DSP::BiquadCascade<cmplx, float, 2> iflp_mpx;
 DSP::NormalizeIQ<cmplx> normalize_mpx;
 DSP::FMD5<cmplx> demod_mpx;
 DSP::Biquad<float, float> notch, bandpass;
+// the pilot against the empty guard band below it, at 17.5 kHz: about 12 dB
+// with any pilot, as the bandpass at 19 kHz leaks that much into the other,
+// and about 0 dB without one, so stereo only opens with a pilot found
+DSP::Biquad<float, float> guard;
+float pilot_pwr, guard_pwr, pilot_alpha;
+bool pilot_found;
+static constexpr float PILOT_FOUND = 6.31f, PILOT_LOST = 3.16f;
 DSP::Differentiator<float> diff;
 DSP::BiquadCascade<cmplx, float, 4> aalp;
 DSP::EMA<cmplx, float> deemp, bias;
@@ -408,7 +415,7 @@ void draw_stereo()
 DSP::BiquadCascade<float, float, 4> quadlp;
 DSP::EMA<float, float> quad_deemp, quad_bias;
 float quad_cos, pilot_prev, pilot_prev2, level_prev;
-float main_pwr, noise_pwr, blend_gain = 1.f, blend_alpha, blend_fast, blend_slow;
+float main_pwr, noise_pwr, blend_gain = 0.f, blend_alpha, blend_fast, blend_slow;
 // the meter ignores the first half second after starting, tuning or changing
 // the mode, as the filters settle, and then starts with a running mean
 int blend_warmup, blend_count;
@@ -433,13 +440,19 @@ cmplx stereo_blend(cmplx lr, float quad)
 	float alpha = max(1.f / ++blend_count, blend_alpha);
 	main_pwr = DSP::lerp(main_pwr, m * m, alpha);
 	noise_pwr = DSP::lerp(noise_pwr, quad * quad, alpha);
+	if (pilot_pwr > PILOT_FOUND * guard_pwr)
+		pilot_found = true;
+	else if (pilot_pwr < PILOT_LOST * guard_pwr)
+		pilot_found = false;
 	float target = 1.f;
 	if (blend) {
 		float snr = decibel(main_pwr + 1e-20f) - decibel(noise_pwr + 1e-20f);
-		target = min(max((snr - BLEND_MONO) / (BLEND_STEREO - BLEND_MONO), 0.f), 1.f);
+		target = pilot_found ? min(max((snr - BLEND_MONO) / (BLEND_STEREO - BLEND_MONO), 0.f), 1.f) : 0.f;
 	}
-		// narrow quickly when a station fades, widen slowly
-	blend_gain += (target - blend_gain) * (target < blend_gain ? blend_fast : blend_slow);
+		// narrow quickly when a station fades, widen slowly, but quickly
+		// too in the first second, as it starts in mono after tuning
+	bool first = blend_count < cur_orate;
+	blend_gain += (target - blend_gain) * (first || target < blend_gain ? blend_fast : blend_slow);
 	s *= blend_gain;
 	return cmplx(m + s, m - s);
 }
@@ -680,6 +693,9 @@ void produce_output()
 		float twice = pilot * delta;
 		float side = 0.f, quad = 0.f;
 		if (!mono) {
+			float g = guard(phase);
+			pilot_pwr = DSP::lerp(pilot_pwr, pilot * pilot, pilot_alpha);
+			guard_pwr = DSP::lerp(guard_pwr, g * g, pilot_alpha);
 			side = 1.5707963f * (twice >= 0.f ? level : -level);
 				// the cosine from the central difference around the previous
 				// pilot sample, so it and the sine are of the same moment,
@@ -786,6 +802,11 @@ void tuned()
 	for (Hold &hold: mpx_hold)
 		hold = Hold();
 	blend_restart();
+		// mono until a pilot is found
+	if (blend)
+		blend_gain = 0.f;
+	pilot_found = false;
+	pilot_pwr = guard_pwr = 0.f;
 	rds_llr_count = 0;
 	rds_square_count = -RDS_RATE / 5;
 	rds_point_count = 0;
@@ -987,6 +1008,8 @@ void change_irate(int rate)
 	demod_mpx.bandwidth(150000.f / rate);
 	notch.notch(19000, rate, 24);
 	bandpass.bandpass(19000, rate, 24);
+	guard.bandpass(17500, rate, 24);
+	pilot_alpha = 1.f / (0.05f * rate);
 	aalp.lowpass(15000, rate);
 	quadlp.lowpass(15000, rate);
 	mpxlp.lowpass(100000, rate);
