@@ -326,6 +326,26 @@ cmplx convert(unsigned char *inp)
 	return scale * cmplx(real - bias, imag - bias);
 }
 
+// The station need not be where the dongle is tuned: it is shifted to the
+// middle before the demodulators, while the RF spectrum shows the dongle's
+// band around its centre, with the station as a rectangle as wide as the IF
+// filter, and a line at its frequency.
+int shift_hz;
+cmplx shift_osc(1.f, 0.f), shift_step(1.f, 0.f);
+
+void shift_steps()
+{
+	if (cur_irate)
+		shift_step = cmplx(DSP::UnitCircle<float>::cos(shift_hz, cur_irate), -DSP::UnitCircle<float>::sin(shift_hz, cur_irate));
+}
+
+// the station hz above the dongle's centre, or below for a negative hz
+void set_shift(int hz)
+{
+	shift_hz = hz;
+	shift_steps();
+}
+
 DSP::BiquadCascade<cmplx, float, 2> iflp;
 DSP::NormalizeIQ<cmplx> normalize;
 DSP::FMD5<cmplx> demod;
@@ -668,11 +688,18 @@ void draw_constellation()
 
 void produce_output()
 {
+		// rounding would let the oscillator drift off the unit circle
+	shift_osc /= abs(shift_osc);
 	for (int i = 0; i < INPUT; ++i) {
-		cmplx iq = iflp(input[i]);
+		cmplx station = input[i];
+		if (shift_hz) {
+			station *= shift_osc;
+			shift_osc *= shift_step;
+		}
+		cmplx iq = iflp(station);
 		iq = normalize(iq);
 		float phase = demod(iq);
-		cmplx wide = iflp_mpx(input[i]);
+		cmplx wide = iflp_mpx(station);
 		wide = normalize_mpx(wide);
 		float multiplex = demod_mpx(wide);
 		rds_input(multiplex);
@@ -772,7 +799,12 @@ void process_input()
 	if (hold_wait > 0)
 		--hold_wait;
 	float dB_max = rf_top, dB_min = rf_top - RF_SPAN;
-	spectrum.vline(BINS/2, 0xff7f7f7f);
+		// the station: its IF filter faintly, its frequency as a line
+	int station_bin = BINS/2 + int(nearbyint(float(shift_hz) * BINS / cur_irate));
+	int station_width = int(nearbyint(float(cur_cutoff) * BINS / cur_irate));
+	for (int b = station_bin - station_width; b <= station_bin + station_width; ++b)
+		spectrum.vline(b, 0x207f7f7f);
+	spectrum.vline(station_bin, 0xff7f7f7f);
 		// min and max dimmed, the current spectrum on top
 	if (settled) {
 		curve(spectrum, dB_low, dB_min, dB_max, 0x80000000 | draw_color);
@@ -793,12 +825,19 @@ void process_input()
 	}
 }
 
-// after tuning: the holds start over, and the stereo blend, maybe for another station
-void tuned()
+// the dongle moved: the holds of the RF spectrum start over, hidden until
+// they have enough of the new spectrum, as while sliding
+void moved()
 {
 	hold_wait = HOLD_SETTLE;
 	for (Hold &hold: rf_hold)
 		hold = Hold();
+}
+
+// after tuning: the holds start over, and the stereo blend, maybe for another station
+void tuned()
+{
+	moved();
 	for (Hold &hold: mpx_hold)
 		hold = Hold();
 	blend_restart();
@@ -1014,6 +1053,7 @@ void change_irate(int rate)
 	quadlp.lowpass(15000, rate);
 	mpxlp.lowpass(100000, rate);
 	rds_decim = max(1, rate / RDS_RATE);
+	shift_steps();
 	rds_step = cmplx(DSP::UnitCircle<float>::cos(19000, rate), -DSP::UnitCircle<float>::sin(19000, rate));
 	rds_lp.lowpass(2400, rate / rds_decim);
 	rds_spb = float(rate / rds_decim) / 1187.5f;

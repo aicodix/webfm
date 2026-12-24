@@ -111,6 +111,31 @@ function E4000(i2c) {
 			.then(() => i2c.writeRegMask(E4K_REG_FILT1, 0x00, 0x0f));
 	}
 
+	// the multiplier for the frequency of the oscillator, as setPll chooses it
+	function multiplier(freq) {
+		let range = PLL_SETTINGS.find(e => freq < e.FREQ);
+		return range ? range.MULT : 2;
+	}
+
+	// The oscillator with a fraction of at most bits bits: the VCO at a
+	// multiple of the crystal divided by 2^bits, in steps of 28.8 MHz / MULT /
+	// 2^bits, 0.9 MHz in the FM band without a fraction. The one nearest to freq.
+	function stableFrequency(freq, bits) {
+		// near where the multiplier changes, the nearest can be in the steps of the other
+		let best = 0;
+		for (let d of [multiplier(freq) / 2, multiplier(freq), multiplier(freq) * 2]) {
+			let step = XTAL_FREQ / d / (1 << bits);
+			for (let stable of [Math.floor(freq / step) * step, Math.ceil(freq / step) * step])
+				if (multiplier(stable) == d && Math.abs(stable - freq) < Math.abs(best - freq))
+					best = stable;
+		}
+		return best;
+	}
+
+	function stableStep(freq, bits) {
+		return XTAL_FREQ / multiplier(freq) / (1 << bits);
+	}
+
 	function setPll(freq) {
 		let idx = PLL_SETTINGS.findIndex(e => freq < e.FREQ);
 		if (idx < 0)
@@ -208,6 +233,8 @@ function E4000(i2c) {
 		powerUp: powerUp,
 		shutDown: shutDown,
 		setFrequency: setFrequency,
+		stableFrequency: stableFrequency,
+		stableStep: stableStep,
 		setAutoGain: setAutoGain,
 		getGains: getGains,
 		setManualGain: setManualGain

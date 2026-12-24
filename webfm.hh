@@ -63,6 +63,12 @@ __attribute__((visibility("default")))
 int blend_width();
 
 __attribute__((visibility("default")))
+void set_shift(int);
+
+__attribute__((visibility("default")))
+void moved();
+
+__attribute__((visibility("default")))
 int rds_count_bits();
 
 __attribute__((visibility("default")))

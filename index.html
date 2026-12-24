@@ -67,7 +67,11 @@ on a computer or an Android device.
 <legend>Receiver</legend>
 <button id="device-toggle" onclick="toggle_device(this);">Connect</button>
 <button id="status-bar" disabled>Not connected</button>
-<button id="actual-freq" disabled>Actual frequency</button>
+<button id="actual-freq" disabled title="where the dongle is tuned: only where its oscillator needs no more of a fraction than the steps allow, and the station shifted from there">Tuner</button>
+<label title="where the dongle may be tuned: where its oscillator needs no fraction, as clean and stable as its crystal, or one of 1/2, 1/4 and so on, with more spurs but closer. With the R820T whole steps are 1.8 MHz apart in the FM band, with the E4000 0.9 MHz">steps
+<select id="fraction-bits" autocomplete="off" onchange="change_fraction(this.value)">
+<option value="0">whole</option><option value="1">1/2</option><option value="2">1/4</option><option value="3" selected>1/8</option><option value="4">1/16</option>
+</select></label>
 <button id="record" onclick="record_iq()" disabled title="save 5 seconds of the raw samples, 8-bit I and Q at 2.4 MHz, as rtl_sdr writes them; the name of the file has the frequency and the gain, and &quot;changed&quot; if the automatic gain stepped meanwhile">record IQ</button>
 </fieldset>
 <fieldset>
@@ -151,7 +155,7 @@ more noise, a ring means the carrier is not locked, and a shapeless cloud means 
 <figure>
 <div class="names" id="rf-names"><canvas id="spectrum"></canvas></div>
 <div class="axis" id="rf-axis"></div>
-<figcaption><b>RF spectrum</b>: 2.4 MHz around the tuned frequency, drag it to tune. Above a station, its name once heard. 80 dB below the RF top, 0 dB is a full scale tone</figcaption>
+<figcaption><b>RF spectrum</b>: the 2.4 MHz of the dongle, the station as a rectangle. Drag the rectangle to tune, or anything else to move the dongle beside the station, from one stable centre to the next, as far as the station stays in its band. Above a station, its name once heard. 80 dB below the RF top, 0 dB is a full scale tone</figcaption>
 </figure>
 <figure>
 <canvas id="spectrogram"></canvas>
@@ -190,6 +194,8 @@ const sample_rate = 2400000;
 const freq_bins = 1024;
 const freq_spacing = sample_rate / freq_bins;
 var current_freq = 106400000;
+	// where the dongle is, the middle of the RF spectrum, and the spacing of its stable centres
+var dongle_freq = current_freq, dongle_step = 1800000;
 var connected = false;
 
 const filters = [
@@ -231,8 +237,6 @@ function on_message(e) {
 		show_freq();
 		save_settings({ freq: Math.round(msg.value / 100000) * 100000 });
 		jump_agc();
-		document.getElementById("actual-freq").textContent = msg.value + " Hz";
-		rf_centre.textContent = (msg.value / 1e6).toFixed(3) + " MHz";
 			// what was heard here last time, until RDS arrives
 		if (moved)
 			show_rds(null);
@@ -240,6 +244,18 @@ function on_message(e) {
 			show_af({ pi: null, af: [] });
 		show_names();
 		show_favorites();
+		break;
+	}
+	case "dongle": {
+		if (drag)
+			drag_moved(msg.value.freq);
+		dongle_freq = msg.value.freq;
+		dongle_step = msg.value.step;
+		const khz = Math.round(msg.value.shift / 1000);
+		document.getElementById("actual-freq").textContent = "tuner " + (dongle_freq / 1e6).toFixed(3) + " MHz, station " +
+			(khz < 0 ? "\u2212" : "+") + Math.abs(khz) + " kHz";
+		rf_centre.textContent = (dongle_freq / 1e6).toFixed(3) + " MHz";
+		show_names();
 		break;
 	}
 	case "gains":
@@ -623,7 +639,7 @@ function show_names() {
 			name_labels.delete(f);
 		}
 	for (const f of freqs) {
-		const pos = 0.5 + (f * 1e6 - current_freq) / sample_rate;
+		const pos = 0.5 + (f * 1e6 - dongle_freq) / sample_rate;
 		let span = name_labels.get(f);
 		if (!span) {
 			span = document.createElement("span");
@@ -948,7 +964,8 @@ var gains = [];
 
 // the settings kept across reloads: the frequency, and the gain, by dB, not
 // by index, so they fit another tuner too, as manual and as the automatic
-// gain found last, so it starts where it was instead of searching again
+// gain found last, so it starts where it was instead of searching again,
+// and the steps of the dongle's centres
 const SETTINGS = "webfm-settings", SETTINGS_VERSION = 1;
 var settings = { v: SETTINGS_VERSION };
 
@@ -967,12 +984,20 @@ function load_settings() {
 		document.getElementById("rds-log-box").hidden = false;
 		send("log", true);
 	}
+	if (settings.fraction_bits != undefined)
+		document.getElementById("fraction-bits").value = settings.fraction_bits;
+	send("fraction_bits", Number(document.getElementById("fraction-bits").value));
 	if (settings.freq) {
 		current_freq = settings.freq;
 		rf_centre.textContent = (current_freq / 1e6).toFixed(3) + " MHz";
 		send("tune", settings.freq);
 	}
 	show_freq();
+}
+
+function change_fraction(bits) {
+	send("fraction_bits", Number(bits));
+	save_settings({ fraction_bits: Number(bits) });
 }
 
 function save_settings(change) {
@@ -1057,9 +1082,15 @@ function manual_gain() {
 	change_gain();
 }
 
-var down = false;
-var start_pos;
-var start_freq;
+// Dragging the station's rectangle in the RF spectrum or the waterfall
+// tunes, the rectangle following the mouse, and once it would leave the
+// band the dongle jumps to the stable centre nearest to it. Dragging
+// anything else moves the dongle by whole steps of the stable centres, and
+// the spectrum with the rectangle follows the mouse: the station stays,
+// and the dongle only goes where the station is within STATION_FIT of its
+// centre, so the rectangle stops at the edge, until back in range.
+var drag = null;
+const RECT_HALF = 100000, STATION_FIT = 900000;
 
 // the FM band, and tuning to a frequency, typed in MHz, or in steps of
 // 0.1 MHz from the nearest one, by buttons, arrow keys or the mouse wheel
@@ -1114,27 +1145,73 @@ document.getElementById("rf-names").addEventListener("wheel", e => {
 	e.preventDefault();
 }, { passive: false });
 
+	// while dragging the dongle moved: go on from the new carrier, the
+	// rectangle from where it is now, and the spectrum by as much as it
+	// moved, so what is under the mouse stays there
+function drag_moved(dongle) {
+	const moved = dongle - drag.dongle;
+	if (!moved)
+		return;
+	if (drag.station_only)
+		drag.x = drag.last_x;
+	else
+		drag.x -= moved / drag.hz_per_px;
+	drag.station = current_freq;
+	drag.dongle = dongle;
+	drag.steps = 0;
+}
+
 function mouseMove(e) {
-	if (down) {
-		let dist = start_pos - e.clientX;
-		let freq = start_freq + dist * freq_spacing;
-		freq = Math.min(Math.max(freq, BAND_LOW), BAND_HIGH);
+	if (!drag)
+		return;
+	drag.last_x = e.clientX;
+	const hz = (e.clientX - drag.x) * drag.hz_per_px;
+	if (drag.station_only) {
+		const freq = Math.min(Math.max(drag.station + hz, BAND_LOW), BAND_HIGH);
 		if (Math.abs(freq - current_freq) > freq_spacing)
-			send("tune", freq);
+			send("tune", Math.round(freq));
+		return;
 	}
+	const steps = Math.round(-hz / drag.step);
+	const dongle = drag.dongle + steps * drag.step;
+	if (steps == drag.steps)
+		return;
+	if (Math.abs(drag.station - dongle) > STATION_FIT)
+		return;
+	drag.steps = steps;
+	send("tune_at", { station: drag.station, dongle: dongle });
+}
+
+	// the position in the 2.4 MHz of the RF spectrum and the waterfall, from 0 to 1, or null elsewhere
+function band_position(e) {
+	const target = e.target.closest && e.target.closest("#rf-names, #spectrogram");
+	const canvas = target && (target.id == "spectrogram" ? target : target.querySelector("canvas"));
+	if (!canvas)
+		return null;
+	const rect = canvas.getBoundingClientRect();
+	const scale = (canvas_width + 2 * canvas_pad) / rect.width;
+	return ((e.clientX - rect.left) * scale - canvas_pad) / canvas_width;
 }
 
 function mouseDown(e) {
-	start_pos = e.clientX;
-	start_freq = current_freq;
-	down = true;
+	const pos = band_position(e);
+	const station_pos = 0.5 + (current_freq - dongle_freq) / sample_rate;
+	const canvas = document.getElementById("spectrogram");
+	const scale = canvas.getBoundingClientRect().width / (canvas_width + 2 * canvas_pad) || 1;
+		// at least a few pixels wide to catch, as with NFM
+	const half = Math.max(RECT_HALF / sample_rate, 6 / (canvas_width * scale));
+	drag = { x: e.clientX, last_x: e.clientX, station: current_freq, dongle: dongle_freq, step: dongle_step, steps: 0,
+		hz_per_px: freq_spacing / scale,
+		station_only: pos != null && Math.abs(pos - station_pos) <= half };
+		// no text selection while dragging
+	e.preventDefault();
 }
 
 function mouseUp(e) {
-	start_pos = undefined;
-	start_freq = undefined;
-	down = false;
+	drag = null;
 }
+	// let go outside too
+document.addEventListener("mouseup", mouseUp);
 
 function toggle_device(button) {
 	start_audio();

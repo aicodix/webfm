@@ -244,6 +244,36 @@ function R820T(i2c) {
 			.then(() => writeRegMask(0x09, 0x00, 0x3f));
 	}
 
+	// the mixer divider for the frequency of the oscillator, as setPll chooses it
+	function mixDivider(freq) {
+		let freqKHz = Math.round(freq / 1000);
+		for (let mixDiv = 2; mixDiv <= 64; mixDiv *= 2)
+			if (((freqKHz * mixDiv) >= VCO_MIN) && ((freqKHz * mixDiv) < VCO_MAX))
+				return mixDiv;
+		return 64;
+	}
+
+	// The oscillator with a fraction of at most bits bits: the VCO at a
+	// multiple of twice the crystal divided by 2^bits, in steps of
+	// 2 * 28.8 MHz / mixDiv / 2^bits, 1.8 MHz in most of the FM band without
+	// a fraction, where the sigma-delta modulator is off, 0.9 MHz with one
+	// bit and so on. The one nearest to freq.
+	function stableFrequency(freq, bits) {
+		// near where the divider changes, the nearest can be in the steps of the other
+		let best = 0;
+		for (let d of [mixDivider(freq) / 2, mixDivider(freq), mixDivider(freq) * 2]) {
+			let step = 2 * XTAL_FREQ / d / (1 << bits);
+			for (let stable of [Math.floor(freq / step) * step, Math.ceil(freq / step) * step])
+				if (mixDivider(stable) == d && Math.abs(stable - freq) < Math.abs(best - freq))
+					best = stable;
+		}
+		return best;
+	}
+
+	function stableStep(freq, bits) {
+		return 2 * XTAL_FREQ / mixDivider(freq) / (1 << bits);
+	}
+
 	function setPll(freq) {
 		let freqKHz = Math.round(freq / 1000);
 		let mixDiv = 2;
@@ -258,21 +288,20 @@ function R820T(i2c) {
 		}
 		let vcoFreq = freq * mixDiv;
 		let pllRef = XTAL_FREQ;
-		let pllRefKHz = Math.round(pllRef / 1000);
 		let nint = Math.floor(vcoFreq / (2 * pllRef));
 		if (nint > ((128 / VCO_POWER_REF) - 1))
 			return Promise.reject("No valid PLL values for " + freq + " Hz!");
-		let vcoFra = Math.floor((vcoFreq - 2 * pllRef * nint) / 1000);
-		let val = vcoFra == 0 ? 0x08 : 0x00;
+		// the fraction of twice the crystal, in steps of 1 / (2 * SDM_MAX),
+		// rounded, so a fraction of few bits is exactly that, with the
+		// shortest pattern, and none turns the sigma-delta modulator off
+		let sdm = Math.round((vcoFreq - 2 * pllRef * nint) / pllRef * SDM_MAX);
+		if (sdm >= 2 * SDM_MAX) {
+			sdm = 0;
+			++nint;
+		}
+		let val = sdm == 0 ? 0x08 : 0x00;
 		let ni = Math.floor((nint - 13) / 4);
 		let si = nint - 4 * ni - 13;
-		let sdm = 0;
-		for (let num = 2; num <= SDM_MAX && vcoFra > 1; num *= 2) {
-			if (vcoFra > Math.floor(2 * pllRefKHz / num)) {
-				sdm += Math.floor(SDM_MAX / (num / 2));
-				vcoFra -= Math.floor(2 * pllRefKHz / num);
-			}
-		}
 		let actual = pllRef * (2 * nint + sdm / SDM_MAX) / mixDiv;
 		return writeRegMask(0x10, REFDIV2, 0x10)
 			.then(() => writeRegMask(0x1a, AUTOTUNE_128KHZ, 0x0c))
@@ -359,6 +388,8 @@ function R820T(i2c) {
 		powerUp: powerUp,
 		shutDown: shutDown,
 		setFrequency: setFrequency,
+		stableFrequency: stableFrequency,
+		stableStep: stableStep,
 		setAutoGain: setAutoGain,
 		getGains: getGains,
 		setManualGain: setManualGain

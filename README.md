@@ -45,7 +45,12 @@ make check                  # checks version.js against version.mjs
 ## Structure
 
 - `index.html`: the controls, nothing else runs on the page itself
-- `worker.js`: owns the dongle, the WebAssembly module and the canvases
+- `worker.js`: owns the dongle, the WebAssembly module and the canvases. The
+  dongle is only tuned to centres where the tuner's oscillator needs a
+  fraction of few bits, or none, as the steps setting allows: without one
+  every 1.8 MHz with the R820T and 0.9 MHz with the E4000, with 1/8 every
+  225 and 112.5 kHz. The module shifts the station from there, so tuning
+  within the band moves only the shift
 - `audio.js`: an audio worklet that plays the samples and follows the clock
   drift between the dongle and the sound card
 - `e4000.js`, `r820t.js`, `rtl2832u.js`: tuner and USB drivers

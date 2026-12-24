@@ -202,6 +202,17 @@ function RTL2832U(usb) {
 			.then(actual => actual - int_freq);
 	}
 
+	// the centre nearest to freq where the tuner's oscillator needs a
+	// fraction of at most bits bits, none for 0, so it is as clean and stable
+	// as its crystal, and their spacing
+	function stableFrequency(freq, bits) {
+		return tuner.stableFrequency(freq + int_freq, bits) - int_freq;
+	}
+
+	function stableStep(freq, bits) {
+		return tuner.stableStep(freq + int_freq, bits);
+	}
+
 	function getGains() {
 		return tuner.getGains();
 	}
@@ -352,6 +363,8 @@ function RTL2832U(usb) {
 		shutDown: shutDown,
 		setSampleRate: setSampleRate,
 		setCenterFrequency: setCenterFrequency,
+		stableFrequency: stableFrequency,
+		stableStep: stableStep,
 		getGains: getGains,
 		setAutoGain: setAutoGain,
 		setManualGain: setManualGain,
