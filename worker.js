@@ -182,7 +182,8 @@ function stop(text) {
 	++session;
 	freq_next = gain_next = undefined;
 	dongle_freq = module_station = dongle_target = data_dongle = dongle_desired = null;
-	clearTimeout(settle_timer);
+	clearTimeout(follow_timer);
+	follow_timer = null;
 	shifts_pending = [];
 	recording = undefined;
 	rds.reset();
@@ -241,10 +242,13 @@ function tune(freq) {
 
 // The dongle beside the station, as dragged: the same station, and no
 // farther than it fits. The picture moves what it has with the mouse at
-// once, and the dongle only goes there once the mouse rests for SETTLE ms,
-// so nothing jumps while moving: the new spectrum comes when it is there.
-const SETTLE = 150;
-var dongle_desired = null, settle_timer = null;
+// once, and the dongle follows every FOLLOW ms while it is MIN_MOVE or more
+// from where the mouse wants it, as clearly as the module sees in the RF
+// spectrum when the blocks from there arrive, and in between they stay put.
+// Nearer it stays, and the picture shows its spectrum moved by the rest. So
+// nothing jumps while moving: the new spectrum comes when it is there.
+const FOLLOW = 250, MIN_MOVE = 15000;
+var dongle_desired = null, follow_timer = null;
 
 function tune_at(value) {
 	if (!connected)
@@ -261,16 +265,19 @@ function tune_at(value) {
 }
 
 function drag_move() {
-	clearTimeout(settle_timer);
-	settle_timer = null;
-	if (dongle_desired == null)
+	if (follow_timer == null)
+		follow();
+}
+
+function follow() {
+	follow_timer = null;
+	if (dongle_desired == null || !connected)
 		return;
-	settle_timer = setTimeout(() => {
-		settle_timer = null;
-		const going = freq_next ? freq_next.dongle : dongle_target != null ? dongle_target : dongle_freq;
-		if (dongle_desired != null && dongle_desired != going)
-			move_dongle(current_freq, dongle_desired);
-	}, SETTLE);
+	const going = freq_next ? freq_next.dongle : dongle_target != null ? dongle_target : dongle_freq;
+	if (Math.abs(dongle_desired - going) < MIN_MOVE)
+		return;
+	move_dongle(current_freq, dongle_desired);
+	follow_timer = setTimeout(follow, FOLLOW);
 }
 
 	// where the picture is: where the mouse wants the dongle, or where it is going
@@ -280,7 +287,7 @@ function shown_dongle() {
 
 function post_dongle() {
 	const dongle = shown_dongle();
-	post("dongle", { freq: dongle, shift: current_freq - dongle });
+	post("dongle", { freq: dongle, shift: current_freq - dongle, tuner: dongle_freq });
 	update_view();
 }
 
@@ -353,6 +360,12 @@ function move_dongle(freq, dongle) {
 		return;
 	}
 	freq_busy = true;
+		// announced before tuning, as blocks from there can come before the
+		// driver is done, and corrected for the tuner's rounding after
+	const from = shifts_pending.length ? shifts_pending[shifts_pending.length - 1].dongle : data_dongle;
+	const pending = { dongle: dongle, shift: current_freq - dongle, blocks: transfers + 2, station: current_freq };
+	shifts_pending.push(pending);
+	wasm.expect_move(from != null ? dongle - from : 0, current_freq - dongle);
 	rtl.setCenterFrequency(dongle)
 		.then(actual => {
 			dongle_freq = actual;
@@ -360,12 +373,10 @@ function move_dongle(freq, dongle) {
 				dongle_target = actual;
 				update_view();
 			}
-			const from = shifts_pending.length ? shifts_pending[shifts_pending.length - 1].dongle : data_dongle;
-			shifts_pending.push({ dongle: actual, shift: current_freq - actual, blocks: transfers + 2, station: current_freq });
-			if (from != null)
-				wasm.expect_move(actual - from, current_freq - actual);
-			else
-				wasm.expect_move(0, current_freq - actual);
+			pending.dongle = actual;
+			pending.shift = pending.station - actual;
+				// the blocks in flight count from now, when the tuner is there
+			pending.blocks = transfers + 2;
 			post("freq", current_freq);
 			post_dongle();
 		}, handle_error)

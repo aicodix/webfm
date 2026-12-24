@@ -356,8 +356,13 @@ void set_shift(int hz)
 // so it stays put while the dongle moves along.
 int view_hz, marker_hz;
 
+void moved();
+
+// the holds start over whenever the picture moves, and stay where it stays
 void set_view(int view, int marker)
 {
+	if (view != view_hz)
+		moved();
 	view_hz = view;
 	marker_hz = marker;
 }
@@ -373,8 +378,6 @@ static const int MOVES = 64;
 int move_hz[MOVES], move_shift[MOVES], moves, moves_seen;
 float dB_last[BINS];
 bool have_last;
-
-void moved();
 
 void expect_move(int hz, int shift)
 {
@@ -912,8 +915,7 @@ void process_input()
 		for (int b = 0; b < BINS; ++b)
 			dB_rf[b] = dB_moved[b];
 	}
-		// not from a moved picture
-	bool settled = hold_wait <= 0 && !view_hz;
+	bool settled = hold_wait <= 0;
 	for (int b = 0; b < BINS && settled; ++b) {
 		rf_hold[b](dB_rf[b]);
 		dB_low[b] = rf_hold[b].minimum();
