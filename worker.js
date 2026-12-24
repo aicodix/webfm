@@ -25,9 +25,9 @@ const rds_log = [];
 var log_on = false;
 const rds = RDS(state => post("rds", state),
 	entry => log_on && rds_log.push(entry.event == "reset" ? { event: "reset", freq: current_freq } : entry),
-	(soft, first, second) => {
+	(soft, first, second, first_known, second_known) => {
 		new Int8Array(wasm.memory.buffer, wasm.rds_block_pointer(), 26).set(soft);
-		return wasm.rds_decode(first, second);
+		return wasm.rds_decode(first, second, first_known, second_known);
 	});
 
 function flush_rds_log() {

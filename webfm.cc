@@ -827,7 +827,11 @@ void rds_clear()
 // codeword for each offset it could have, how far it beats the next best, and
 // how much soft weight the best had to flip, 32 being about one clean bit.
 // A block that slipped by a bit is a random word, which costs more to fit.
+// What is known already of a block helps: a whole word known, as the PI in
+// blocks A and C', is looked for among the 32 best codewords, and some bits
+// known, as TP and PTY in block B, are given to the decoder as sure.
 CODE::OrderedStatisticsDecoder<26, 16, 2> rds_osd;
+CODE::OrderedStatisticsListDecoder<26, 16, 2, 32> rds_osld;
 int8_t rds_genmat[26 * 16];
 signed char rds_block[26];
 bool rds_genmat_done;
@@ -846,32 +850,83 @@ signed char *rds_block_pointer()
 	return rds_block;
 }
 
-// the best for an offset: its data, how well it fits the soft bits and how far
-// it beats the next best, and all there is to fit
-int rds_try(int offset, int *data, int *fit, int *dist)
+// the data of a codeword the decoder gave and how well it fits the soft bits
+int rds_fit(const uint8_t *hard, const int8_t *soft, int *data)
 {
-	int8_t soft[26];
-	int total = 0;
-	for (int i = 0; i < 26; ++i) {
-		soft[i] = i >= 16 && (offset >> (25 - i)) & 1 ? -rds_block[i] : rds_block[i];
-		total += abs(soft[i]);
-	}
-	uint8_t hard[4];
-	*dist = rds_osd(hard, soft, rds_genmat);
+	int fit = 0;
 	*data = 0;
-	*fit = 0;
 	for (int i = 0; i < 26; ++i) {
 		int b = (hard[i / 8] >> (7 - i % 8)) & 1;
 		if (i < 16)
 			*data = *data << 1 | b;
-		*fit += b ? -soft[i] : soft[i];
+		fit += b ? -soft[i] : soft[i];
 	}
-	return total;
+	return fit;
+}
+
+struct rds_candidate
+{
+	int data, fit, dist, total;
+	bool known;
+	// the best without what is known, for when the other offset fits better than the known word
+	int plain_data, plain_fit, plain_dist;
+};
+
+// the best for an offset, given the mask of the data bits known in the high
+// 16 bits of known and their values in the low, none if zero
+rds_candidate rds_try(int offset, int known)
+{
+	rds_candidate c;
+	int8_t soft[26];
+	c.total = 0;
+	for (int i = 0; i < 26; ++i) {
+		soft[i] = i >= 16 && (offset >> (25 - i)) & 1 ? -rds_block[i] : rds_block[i];
+		c.total += abs(soft[i]);
+	}
+	uint8_t hard[4 * 32];
+	c.dist = rds_osd(hard, soft, rds_genmat);
+	c.fit = rds_fit(hard, soft, &c.data);
+	c.known = false;
+	c.plain_data = c.data;
+	c.plain_fit = c.fit;
+	c.plain_dist = c.dist;
+	int mask = (known >> 16) & 0xFFFF, value = known & mask;
+	if (!mask)
+		return c;
+	if (mask == 0xFFFF) {
+		// the whole word known: take it if it is among the 32 best
+		int rank[32];
+		rds_osld(rank, hard, soft, rds_genmat);
+		for (int l = 0; l < 32; ++l) {
+			int data, fit = rds_fit(hard + 4 * l, soft, &data);
+			if (data == value) {
+				c.data = data;
+				c.fit = fit;
+				c.known = true;
+				break;
+			}
+		}
+		return c;
+	}
+	// some bits known: decode with them sure, unless without them the block is
+	// sure of others, as when the station changed them
+	if ((c.data & mask) != value && c.dist >= 96 && c.total - c.fit <= 32)
+		return c;
+	int8_t prior[26];
+	for (int i = 0; i < 26; ++i)
+		prior[i] = soft[i];
+	for (int i = 0; i < 16; ++i)
+		if ((mask >> (15 - i)) & 1)
+			prior[i] = (value >> (15 - i)) & 1 ? -127 : 127;
+	c.dist = rds_osd(hard, prior, rds_genmat);
+	c.fit = rds_fit(hard, soft, &c.data);
+	return c;
 }
 
 // the data of the block in the low 16 bits, then a bit for the second offset,
-// 8 bits for the margin and 7 bits for the cost, both as far as they fit
-int rds_decode(int first, int second)
+// 8 bits for the margin, 6 bits for the cost, both as far as they fit, and a
+// bit for a known word found
+int rds_decode(int first, int second, int first_known, int second_known)
 {
 	if (!rds_genmat_done) {
 		for (int j = 0; j < 16; ++j) {
@@ -881,16 +936,31 @@ int rds_decode(int first, int second)
 		}
 		rds_genmat_done = true;
 	}
-	int data[2], fit[2] = { 0, -10000 }, dist[2] = { 0, 0 }, total[2] = { 0, 0 };
-	total[0] = rds_try(first, data, fit, dist);
+	rds_candidate c[2];
+	c[0] = rds_try(first, first_known);
 	if (second >= 0)
-		total[1] = rds_try(second, data + 1, fit + 1, dist + 1);
-	int best = fit[1] > fit[0];
-	// the next best of all is the next best for the same offset or the best for the other
-	int next = max(fit[best] - dist[best], fit[!best]);
-	int margin = min(fit[best] - next, 255);
-	int cost = min((total[best] - fit[best]) / 2, 127);
-	return data[best] | best << 16 | margin << 17 | cost << 25;
+		c[1] = rds_try(second, second_known);
+	else
+		c[1] = { 0, -10000, 0, 0, false, 0, -10000, 0 };
+	// a known word found wins, as the other offset would fit it only by chance,
+	// unless that fits better still
+	for (int k = 0; k < 2; ++k) {
+		if (c[k].known && c[!k].fit > c[k].fit) {
+			c[k].known = false;
+			c[k].data = c[k].plain_data;
+			c[k].fit = c[k].plain_fit;
+			c[k].dist = c[k].plain_dist;
+		}
+	}
+	int best = c[0].known ? 0 : c[1].known ? 1 : c[1].fit > c[0].fit;
+	int margin = 255;
+	if (!c[best].known) {
+		// the next best of all is the next best for the same offset or the best for the other
+		int next = max(c[best].fit - c[best].dist, c[!best].fit);
+		margin = min(c[best].fit - next, 255);
+	}
+	int cost = min((c[best].total - c[best].fit) / 2, 63);
+	return c[best].data | best << 16 | margin << 17 | cost << 25 | (c[best].known ? int(1u << 31) : 0);
 }
 
 void consumed_output(int len)

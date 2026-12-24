@@ -50,7 +50,8 @@ make check                  # checks version.js against version.mjs
   drift between the dongle and the sound card
 - `e4000.js`, `r820t.js`, `rtl2832u.js`: tuner and USB drivers
 - `rds.js`: block sync and the groups of RDS, with the module decoding every
-  block from its soft bits
+  block from its soft bits and from what is known already: the PI, which it
+  looks for in blocks A and C', and TP and PTY in block B
 - `version.js`, `blake2s.js`: the fingerprint shown in the footer
 
 They only talk through messages, so no `SharedArrayBuffer` and no special

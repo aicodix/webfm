@@ -4,9 +4,11 @@ RDS decoder: block sync and groups, from the soft bits of the module, which deco
 Copyright 2026 Ahmet Inan <inan@aicodix.de>
 */
 
-// decode(soft, first, second): the 26 soft bits of a block and the offsets it could have, second -1 for none,
-// gives the data in the low 16 bits, then a bit for the second offset, 8 bits for the margin of the best
-// codeword over the next and 7 bits for the cost, the soft weight the best had to flip
+// decode(soft, first, second, first_known, second_known): the 26 soft bits of a block, the offsets it could
+// have, second -1 for none, and what is known of the data for each, the mask in the high 16 bits and the
+// values in the low, 0 for nothing, gives the data in the low 16 bits, then a bit for the second offset,
+// 8 bits for the margin of the best codeword over the next, 6 bits for the cost, the soft weight the best
+// had to flip, and a bit for a whole known word found among the best
 function RDS(update, log, decode) {
 
 	// the generator polynomial of the shortened cyclic code, x^10+x^8+x^7+x^5+x^4+x^3+1
@@ -71,6 +73,9 @@ function RDS(update, log, decode) {
 	// the other networks of EON, by their PI
 	var eon;
 	var state;
+	// what twice arrived sure: the PI, and TP and PTY of block B, which help decode the blocks after
+	var known_pi, pi_guess, pi_times, known_b, b_guess, b_times;
+	const B_KNOWN = 0x07E0;
 
 	function reset() {
 		word = 0;
@@ -97,6 +102,12 @@ function RDS(update, log, decode) {
 		oda = new Map();
 		rtp = [];
 		eon = new Map();
+		known_pi = null;
+		pi_guess = null;
+		pi_times = 0;
+		known_b = null;
+		b_guess = null;
+		b_times = 0;
 		state = { synced: false, ok: 0, pi: null, ps: "", ps_view: "", rt: "", rt_view: "", rt_done: false, pty: null, tp: false, ta: false, ms: null, time: null,
 			af: [], ptyn: "", lps: "", ecc: null, lang: null, stereo: null, apps: [], tags: [], running: false, others: [] };
 		changed();
@@ -457,10 +468,55 @@ function RDS(update, log, decode) {
 		}
 	}
 
+	// what is known of a block of this type, as decode takes it
+	function known(type) {
+		if ((type == A || type == CP) && known_pi !== null)
+			return 0xFFFF << 16 | known_pi;
+		if (type == B && known_b !== null)
+			return B_KNOWN << 16 | known_b;
+		return 0;
+	}
+
+	// a sure block: the PI or TP and PTY it has, once twice the same, help from then on
+	function learn(type, data) {
+		if (type == A || type == CP) {
+			pi_times = data === pi_guess ? pi_times + 1 : 1;
+			pi_guess = data;
+			if (pi_times >= 2)
+				known_pi = data;
+		} else if (type == B) {
+			const b = data & B_KNOWN;
+			b_times = b === b_guess ? b_times + 1 : 1;
+			b_guess = b;
+			if (b_times >= 2)
+				known_b = b;
+		}
+	}
+
 	function decode_block(first, second) {
 		for (let i = 0; i < 26; ++i)
 			block_soft[i] = softs[(soft_pos + i) % 26];
-		return decode(block_soft, first, second);
+		return decode(block_soft, OFFSETS[first], second < 0 ? -1 : OFFSETS[second], known(first), second < 0 ? 0 : known(second));
+	}
+
+	// before sync, with the PI known: the last 26 bits as block A or C' of it, if they cost at most COST
+	// to fit and no more than an eighth of their soft weight, as weak noise could fit it cheaply
+	function known_block() {
+		if (known_pi === null)
+			return -1;
+		let total = 0;
+		for (let i = 0; i < 26; ++i)
+			total += Math.abs(softs[i]);
+		for (const type of [A, CP]) {
+			const codeword = (known_pi << 10 | check(known_pi)) ^ OFFSETS[type];
+			let cost = 0;
+			for (let i = 0; i < 26; ++i)
+				if (((codeword ^ word) >> (25 - i)) & 1)
+					cost += Math.abs(softs[(soft_pos + i) % 26]);
+			if (cost <= COST && 8 * cost <= total)
+				return type;
+		}
+		return -1;
 	}
 
 	// soft: positive for a zero, negative for a one
@@ -472,9 +528,13 @@ function RDS(update, log, decode) {
 		++bits;
 		if (!synced) {
 				// two good blocks in a row, 26 bits apart and in order
-			const type = block_type(word);
-			if (type < 0)
-				return;
+			let type = block_type(word), data = word >>> 10;
+			if (type < 0) {
+				type = known_block();
+				if (type < 0)
+					return;
+				data = known_pi;
+			}
 			if (bits == 26 && (type == expected || (expected == C && type == CP))) {
 				synced = true;
 				history = [];
@@ -482,8 +542,8 @@ function RDS(update, log, decode) {
 				if (log)
 					log({ event: "synced" });
 				valid.fill(0);
-				const result = decode_block(OFFSETS[type], -1);
-				block(type, word >>> 10, ((result >>> 17) & 255) >= SURE && result >>> 25 <= SURE_COST);
+				const result = decode_block(type, -1);
+				block(type, data, data === known_pi || ((result >>> 17) & 255) >= SURE && ((result >>> 25) & 63) <= SURE_COST);
 				expected = NEXT[type];
 				bits = 0;
 				changed();
@@ -496,13 +556,21 @@ function RDS(update, log, decode) {
 		if (bits < 26)
 			return;
 		bits = 0;
-			// every block through the ordered statistics in the module, for the block we expect
-		const result = decode_block(OFFSETS[expected], expected == C ? OFFSETS[CP] : -1);
-		const margin = (result >>> 17) & 255, cost = result >>> 25;
+			// every block through the ordered statistics in the module, for the block we expect,
+			// block C or C' as a sure block B said, or both if it was not sure
+		let first = expected, second = expected == C ? CP : -1;
+		if (expected == C && valid[1] == 2) {
+			first = (group[1] >> 11) & 1 ? CP : C;
+			second = -1;
+		}
+		const result = decode_block(first, second);
+		const margin = (result >>> 17) & 255, cost = (result >>> 25) & 63, found = result >>> 31;
 		const data = result & 0xFFFF;
-		const lost = cost > COST || margin < LOST;
-		const type = lost || margin < USE ? -1 : result & 0x10000 ? CP : expected;
-		const clean = margin >= SURE && cost <= SURE_COST;
+		const lost = !found && (cost > COST || margin < LOST);
+		const type = lost || !found && margin < USE ? -1 : result & 0x10000 ? second : first;
+		const clean = found || margin >= SURE && cost <= SURE_COST;
+		if (clean && !found)
+			learn(type, data);
 		const bad = count(type >= 0, lost);
 		if (type >= 0)
 			block(type, data, clean);
