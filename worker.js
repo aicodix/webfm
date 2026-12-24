@@ -269,6 +269,7 @@ function update_view() {
 // are still from where the dongle was before
 function set_station(freq) {
 	if (shifts_pending.length) {
+		wasm.move_station(freq - shifts_pending[0].station);
 		for (const pending of shifts_pending) {
 			pending.shift = freq - pending.dongle;
 			pending.station = freq;
@@ -280,9 +281,11 @@ function set_station(freq) {
 	post_dongle();
 }
 
-// the blocks already in flight still hold the old frequency, so the module
-// takes the new shift only with the first block from the new one, each move
-// counting its own blocks, as while dragging the next comes before that
+// the blocks in flight may still hold the old frequency: the module sees in
+// the RF spectrum which block is from where the dongle went and takes the
+// new shift there, and here what goes with it follows, in the order of the
+// moves. A move too small to see is taken after as many blocks as are in
+// flight, and two more.
 var shifts_pending = [];
 	// the station the module has, which only starts over for another one,
 	// not when only the dongle moved beside it
@@ -298,13 +301,17 @@ function module_shift(station, shift) {
 function shift_block() {
 	for (const pending of shifts_pending)
 		--pending.blocks;
-	while (shifts_pending.length && shifts_pending[0].blocks <= 0) {
+	let count = wasm.moves_arrived(), late = 0;
+	while (count + late < shifts_pending.length && shifts_pending[count + late].blocks <= 0)
+		++late;
+	if (late)
+		wasm.apply_moves(late), wasm.moves_arrived();
+	for (count += late; count > 0; --count) {
 		const pending = shifts_pending.shift();
-		wasm.moved();
 		module_shift(pending.station, pending.shift);
 		data_dongle = pending.dongle;
-		update_view();
 	}
+	update_view();
 }
 
 function move_dongle(freq, dongle) {
@@ -323,7 +330,12 @@ function move_dongle(freq, dongle) {
 				dongle_target = actual;
 				update_view();
 			}
-			shifts_pending.push({ dongle: actual, shift: current_freq - actual, blocks: transfers, station: current_freq });
+			const from = shifts_pending.length ? shifts_pending[shifts_pending.length - 1].dongle : data_dongle;
+			shifts_pending.push({ dongle: actual, shift: current_freq - actual, blocks: transfers + 2, station: current_freq });
+			if (from != null)
+				wasm.expect_move(actual - from, current_freq - actual);
+			else
+				wasm.expect_move(0, current_freq - actual);
 			post("freq", current_freq);
 			post_dongle();
 		}, handle_error)

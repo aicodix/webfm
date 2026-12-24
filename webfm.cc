@@ -362,6 +362,102 @@ void set_view(int view, int marker)
 	marker_hz = marker;
 }
 
+// When the blocks from where the dongle went arrive depends on the USB stack,
+// so it is seen in the RF spectrum: after a move by hz, a block looks like the
+// one before moved by hz. The worker announces each move as it is made, with
+// the station's shift from there, and the first block that shows it, or a
+// few moves at once, takes their shift and moves the picture back, before the
+// demodulators. A move too small to tell stays until the worker gives up and
+// applies it with apply_moves.
+static const int MOVES = 64;
+int move_hz[MOVES], move_shift[MOVES], moves, moves_seen;
+float dB_last[BINS];
+bool have_last;
+
+void moved();
+
+void expect_move(int hz, int shift)
+{
+	if (moves < MOVES) {
+		move_hz[moves] = hz;
+		move_shift[moves] = shift;
+		++moves;
+	}
+}
+
+// the station changed by hz while moves are on their way
+void move_station(int hz)
+{
+	for (int i = 0; i < moves; ++i)
+		move_shift[i] += hz;
+}
+
+void apply_moves(int count)
+{
+	count = min(count, moves);
+	if (count <= 0)
+		return;
+	for (int i = 0; i < count; ++i)
+		view_hz -= move_hz[i];
+	set_shift(move_shift[count - 1]);
+	moved();
+	for (int i = count; i < moves; ++i) {
+		move_hz[i - count] = move_hz[i];
+		move_shift[i - count] = move_shift[i];
+	}
+	moves -= count;
+	moves_seen += count;
+}
+
+// how many moves the module took since the last call
+int moves_arrived()
+{
+	int count = moves_seen;
+	moves_seen = 0;
+	return count;
+}
+
+// the mean difference of this block against the last, moved by bins
+float spectrum_difference(int bins)
+{
+	float sum = 0.f;
+	int count = 0;
+	for (int b = BINS / 16; b < BINS - BINS / 16; ++b) {
+		int c = b + bins;
+		if (c >= BINS / 16 && c < BINS - BINS / 16) {
+			sum += abs(dB_rf[b] - dB_last[c]);
+			++count;
+		}
+	}
+	return count > BINS / 4 ? sum / count : 1e9f;
+}
+
+void detect_moves()
+{
+	if (moves && have_last) {
+		float still = spectrum_difference(0);
+		int best = 0, total = 0;
+		float best_difference = still;
+		for (int k = 1; k <= moves; ++k) {
+			total += move_hz[k - 1];
+			int bins = int(nearbyint(float(total) * BINS / cur_irate));
+				// too small to tell from staying
+			if (abs(bins) < 3)
+				continue;
+			float difference = spectrum_difference(bins);
+			if (difference < best_difference) {
+				best_difference = difference;
+				best = k;
+			}
+		}
+		if (best && best_difference < 0.8f * still)
+			apply_moves(best);
+	}
+	for (int b = 0; b < BINS; ++b)
+		dB_last[b] = dB_rf[b];
+	have_last = true;
+}
+
 DSP::BiquadCascade<cmplx, float, 2> iflp;
 DSP::NormalizeIQ<cmplx> normalize;
 DSP::FMD5<cmplx> demod;
@@ -774,17 +870,7 @@ void process_input()
 {
 	for (int i = 0; i < INPUT; ++i)
 		input[i] = convert(buffer + 2 * i);
-	stereo.fill(draw_color);
-	produce_output();
-	draw_stereo();
-	draw_constellation();
-	draw_multiplex();
-	scope.fill(draw_color);
-	spectrum.fill(draw_color);
-	for (int i = 0; i < INPUT; ++i) {
-		int real(buffer[2*i+0]), imag(buffer[2*i+1]);
-		scope.pixels[scope.width*imag+real] = 0xff000000 | draw_color;
-	}
+		// the RF spectrum first, to see whether the dongle moved, before the demodulators
 	for (int i = 0; i < BINS; ++i)
 		rf_pwr[i] = 0.f;
 	for (int i = 0; i < (TAPS - 1) * BINS; ++i)
@@ -806,6 +892,18 @@ void process_input()
 		dB_rf[i+BINS/2] = decibel(rf_pwr[i] + 1e-30f);
 	for (int i = (BINS+1)/2; i < BINS; ++i)
 		dB_rf[i-(BINS+1)/2] = decibel(rf_pwr[i] + 1e-30f);
+	detect_moves();
+	stereo.fill(draw_color);
+	produce_output();
+	draw_stereo();
+	draw_constellation();
+	draw_multiplex();
+	scope.fill(draw_color);
+	spectrum.fill(draw_color);
+	for (int i = 0; i < INPUT; ++i) {
+		int real(buffer[2*i+0]), imag(buffer[2*i+1]);
+		scope.pixels[scope.width*imag+real] = 0xff000000 | draw_color;
+	}
 	if (view_hz) {
 		int offset = int(nearbyint(float(view_hz) * BINS / cur_irate));
 		static float dB_moved[BINS];

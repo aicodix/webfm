@@ -72,6 +72,18 @@ __attribute__((visibility("default")))
 void set_view(int, int);
 
 __attribute__((visibility("default")))
+void expect_move(int, int);
+
+__attribute__((visibility("default")))
+void move_station(int);
+
+__attribute__((visibility("default")))
+void apply_moves(int);
+
+__attribute__((visibility("default")))
+int moves_arrived();
+
+__attribute__((visibility("default")))
 int rds_count_bits();
 
 __attribute__((visibility("default")))
