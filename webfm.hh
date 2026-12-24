@@ -69,6 +69,9 @@ __attribute__((visibility("default")))
 void moved();
 
 __attribute__((visibility("default")))
+void set_view(int);
+
+__attribute__((visibility("default")))
 int rds_count_bits();
 
 __attribute__((visibility("default")))

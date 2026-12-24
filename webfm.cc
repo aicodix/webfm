@@ -265,12 +265,13 @@ float dB_low[BINS], dB_high[BINS], mpx_dB[MPX_WIDTH], mpx_low[MPX_WIDTH], mpx_hi
 
 // a line through the dB values from dB_max at the top to dB_min at the bottom
 template <typename IMAGE>
+// nothing where dB is below -999, as beside a moved RF spectrum
 void curve(IMAGE &image, const float *dB, float dB_min, float dB_max, int color)
 {
 	float scale = (image.height-1) / (dB_min-dB_max);
 	for (int x = 0, j0 = 0; x < image.width; ++x) {
 		int j1 = min(max(int(nearbyint(scale * (dB[x]-dB_max))), 0), image.height-1);
-		if (x)
+		if (x && dB[x] >= -999.f && dB[x-1] >= -999.f)
 			image.vline(x-1, j0, x, j1, color);
 		j0 = j1;
 	}
@@ -344,6 +345,17 @@ void set_shift(int hz)
 {
 	shift_hz = hz;
 	shift_steps();
+}
+
+// While the dongle moves, the blocks in flight still come from where it was,
+// for about 0.14 s: the RF spectrum, the waterfall and the rectangle are
+// drawn view_hz farther up already, where it is going, so they follow the
+// mouse at once, with nothing where the old blocks have no spectrum.
+int view_hz;
+
+void set_view(int hz)
+{
+	view_hz = hz;
 }
 
 DSP::BiquadCascade<cmplx, float, 2> iflp;
@@ -790,7 +802,16 @@ void process_input()
 		dB_rf[i+BINS/2] = decibel(rf_pwr[i] + 1e-30f);
 	for (int i = (BINS+1)/2; i < BINS; ++i)
 		dB_rf[i-(BINS+1)/2] = decibel(rf_pwr[i] + 1e-30f);
-	bool settled = hold_wait <= 0;
+	if (view_hz) {
+		int offset = int(nearbyint(float(view_hz) * BINS / cur_irate));
+		static float dB_moved[BINS];
+		for (int b = 0; b < BINS; ++b)
+			dB_moved[b] = b + offset >= 0 && b + offset < BINS ? dB_rf[b + offset] : -1000.f;
+		for (int b = 0; b < BINS; ++b)
+			dB_rf[b] = dB_moved[b];
+	}
+		// not from a moved picture
+	bool settled = hold_wait <= 0 && !view_hz;
 	for (int b = 0; b < BINS && settled; ++b) {
 		rf_hold[b](dB_rf[b]);
 		dB_low[b] = rf_hold[b].minimum();
@@ -800,7 +821,7 @@ void process_input()
 		--hold_wait;
 	float dB_max = rf_top, dB_min = rf_top - RF_SPAN;
 		// the station: its IF filter faintly, its frequency as a line
-	int station_bin = BINS/2 + int(nearbyint(float(shift_hz) * BINS / cur_irate));
+	int station_bin = BINS/2 + int(nearbyint(float(shift_hz - view_hz) * BINS / cur_irate));
 	int station_width = int(nearbyint(float(cur_cutoff) * BINS / cur_irate));
 	for (int b = station_bin - station_width; b <= station_bin + station_width; ++b)
 		spectrum.vline(b, 0x207f7f7f);
@@ -815,6 +836,10 @@ void process_input()
 		for (int i = 0; i < spectrogram.width; ++i)
 			spectrogram.pixels[spectrogram.width*j+i] = spectrogram.pixels[spectrogram.width*(j-1)+i];
 	for (int b = 0; b < BINS; ++b) {
+		if (dB_rf[b] < -999.f) {
+			spectrogram.pixels[b] = 0;
+			continue;
+		}
 		float dB = dB_rf[b];
 		float scale = (1.f / (dB_min-dB_max));
 		float v = scale * (dB-dB_max);

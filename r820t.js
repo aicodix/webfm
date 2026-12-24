@@ -346,9 +346,13 @@ function R820T(i2c) {
 		return i2c.writeReg(addr, value);
 	}
 
+	// only what changes goes over USB, as each write is a control transfer of
+	// its own: of the 15 for a small step of the frequency, 11 change nothing
 	function writeRegMask(addr, value, mask) {
 		let tmp = shadowRegs[addr - SHADOW_START];
 		let val = (tmp & ~mask) | (value & mask);
+		if (val == tmp)
+			return Promise.resolve();
 		shadowRegs[addr - SHADOW_START] = val;
 		return i2c.writeReg(addr, val);
 	}

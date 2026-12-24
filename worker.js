@@ -181,7 +181,7 @@ function stop(text) {
 	connected = false;
 	++session;
 	freq_next = gain_next = undefined;
-	dongle_freq = module_station = null;
+	dongle_freq = module_station = dongle_target = data_dongle = null;
 	shifts_pending = [];
 	recording = undefined;
 	rds.reset();
@@ -242,7 +242,17 @@ function tune_at(value) {
 }
 
 function post_dongle() {
-	post("dongle", { freq: dongle_freq, shift: current_freq - dongle_freq });
+	const dongle = dongle_target != null ? dongle_target : dongle_freq;
+	post("dongle", { freq: dongle, shift: current_freq - dongle });
+}
+
+// where the dongle is going, and where the blocks the module has now come
+// from: it draws the RF spectrum moved by the difference, so it follows at
+// once, until the blocks from there arrive
+var dongle_target = null, data_dongle = null;
+
+function update_view() {
+	wasm.set_view(dongle_target != null && data_dongle != null ? dongle_target - data_dongle : 0);
 }
 
 // another station, the dongle staying: at once, unless the blocks in flight
@@ -282,10 +292,15 @@ function shift_block() {
 		const pending = shifts_pending.shift();
 		wasm.moved();
 		module_shift(pending.station, pending.shift);
+		data_dongle = pending.dongle;
+		update_view();
 	}
 }
 
 function move_dongle(freq, dongle) {
+	dongle_target = dongle;
+	update_view();
+	post_dongle();
 	if (freq_busy) {
 		freq_next = { freq: freq, dongle: dongle };
 		return;
@@ -294,6 +309,10 @@ function move_dongle(freq, dongle) {
 	rtl.setCenterFrequency(dongle)
 		.then(actual => {
 			dongle_freq = actual;
+			if (freq_next == undefined) {
+				dongle_target = actual;
+				update_view();
+			}
 			shifts_pending.push({ dongle: actual, shift: current_freq - actual, blocks: transfers, station: current_freq });
 			post("freq", current_freq);
 			post_dongle();
