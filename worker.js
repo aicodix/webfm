@@ -181,7 +181,8 @@ function stop(text) {
 	connected = false;
 	++session;
 	freq_next = gain_next = undefined;
-	dongle_freq = module_station = dongle_target = data_dongle = null;
+	dongle_freq = module_station = dongle_target = data_dongle = dongle_desired = null;
+	clearTimeout(settle_timer);
 	shifts_pending = [];
 	recording = undefined;
 	rds.reset();
@@ -223,19 +224,28 @@ function tune(freq) {
 		// maybe another station
 	rds.reset();
 	flush_rds_log();
-	const dongle = dongle_target != null ? dongle_target : dongle_freq;
-	if (!freq_busy && dongle_freq != null && Math.abs(freq - dongle_freq) <= STATION_FIT)
+	const shown = shown_dongle();
+	if (!freq_busy && dongle_freq != null && Math.abs(freq - dongle_freq) <= STATION_FIT) {
 		set_station(freq);
-	else if (dongle != null && Math.abs(freq - dongle) <= STATION_FIT)
-		move_dongle(freq, dongle);
-	else if (dongle != null && Math.abs(freq - dongle) <= 2 * STATION_FIT)
-		move_dongle(freq, freq - Math.sign(freq - dongle) * STATION_FIT);
-	else
+	} else if (shown != null && Math.abs(freq - shown) <= 2 * STATION_FIT) {
+			// near: the picture follows, the dongle when the mouse rests
+		dongle_desired = Math.abs(freq - shown) <= STATION_FIT ? shown : freq - Math.sign(freq - shown) * STATION_FIT;
+		post("freq", freq);
+		post_dongle();
+		drag_move();
+	} else {
+		dongle_desired = null;
 		move_dongle(freq, freq);
+	}
 }
 
-// the dongle beside the station, as dragged: the same station, and no
-// farther than it fits
+// The dongle beside the station, as dragged: the same station, and no
+// farther than it fits. The picture moves what it has with the mouse at
+// once, and the dongle only goes there once the mouse rests for SETTLE ms,
+// so nothing jumps while moving: the new spectrum comes when it is there.
+const SETTLE = 150;
+var dongle_desired = null, settle_timer = null;
+
 function tune_at(value) {
 	if (!connected)
 		return;
@@ -245,11 +255,31 @@ function tune_at(value) {
 		rds.reset();
 		flush_rds_log();
 	}
-	move_dongle(value.station, dongle);
+	dongle_desired = dongle;
+	post_dongle();
+	drag_move();
+}
+
+function drag_move() {
+	clearTimeout(settle_timer);
+	settle_timer = null;
+	if (dongle_desired == null)
+		return;
+	settle_timer = setTimeout(() => {
+		settle_timer = null;
+		const going = freq_next ? freq_next.dongle : dongle_target != null ? dongle_target : dongle_freq;
+		if (dongle_desired != null && dongle_desired != going)
+			move_dongle(current_freq, dongle_desired);
+	}, SETTLE);
+}
+
+	// where the picture is: where the mouse wants the dongle, or where it is going
+function shown_dongle() {
+	return dongle_desired != null ? dongle_desired : dongle_target != null ? dongle_target : dongle_freq;
 }
 
 function post_dongle() {
-	const dongle = dongle_target != null ? dongle_target : dongle_freq;
+	const dongle = shown_dongle();
 	post("dongle", { freq: dongle, shift: current_freq - dongle });
 	update_view();
 }
@@ -260,8 +290,8 @@ function post_dongle() {
 var dongle_target = null, data_dongle = null;
 
 function update_view() {
-	const dongle = dongle_target != null ? dongle_target : dongle_freq;
-	wasm.set_view(dongle_target != null && data_dongle != null ? dongle_target - data_dongle : 0,
+	const dongle = shown_dongle();
+	wasm.set_view(dongle != null && data_dongle != null ? dongle - data_dongle : 0,
 		dongle != null ? current_freq - dongle : 0);
 }
 
