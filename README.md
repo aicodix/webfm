@@ -23,12 +23,10 @@ at its frequency. The dongle and the station are tuned separately:
   range.
 - Typing a frequency, the &minus; and + buttons, the arrow keys, the mouse
   wheel over the spectrum and the favorites tune the station. Within the
-  band, the dongle stays where it is, a little beyond, it moves along so
-  the station stays at the edge, and farther away it goes 0.3 MHz beside the
-  station, as in the middle of its band there is a spike, what is left of the
-  tuner's DC.
-- Typing a frequency for the dongle moves it beside the station, as dragging
-  does, also onto the station, if you want it there.
+  band, the dongle stays where it is, and beyond, it goes there too, with the
+  station in the middle.
+- Typing a frequency for the dongle moves it there. The station stays if it
+  still fits in the band, and otherwise it comes along to the middle.
 
 Next to it is how far the dongle is from the station.
 

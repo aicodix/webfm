@@ -212,19 +212,35 @@ var freq_next;
 // The station and the dongle: the module shifts the station from where the
 // dongle is to the middle. A new station whose IF filter is still within the
 // dongle's band, station_fit() from its centre, 1.1 MHz with WFM, only moves
-// the shift, without tuning. One a little beyond, as when
-// dragging the rectangle or stepping past the edge, takes the dongle along,
-// so the station stays at the edge, and only for one farther away does the
-// dongle go there, BESIDE it, as at the dongle's frequency there is a spike
-// left of the tuner's DC. Otherwise the dongle only moves when told to, even
-// with the spike in the station.
-const BESIDE = 300000;
+// the shift, without tuning. One beyond, typed, stepped to or clicked,
+// takes the dongle there, with the station in its middle, and only dragging
+// the rectangle takes the dongle along with the station at the edge.
+// Otherwise the dongle only moves when told to.
 function station_fit() {
 	return sample_rate / 2 - wasm.station_cutoff();
 }
 var dongle_freq = null;
 
+// typed, stepped to or clicked
 function tune(freq) {
+	const shown = connected ? shown_dongle() : null;
+	if (connected && (shown == null || Math.abs(freq - shown) > station_fit()))
+		centre(freq);
+	else
+		slide(freq);
+}
+
+// both there, the station in the middle
+function centre(freq) {
+	current_freq = freq;
+	rds.reset();
+	flush_rds_log();
+	dongle_desired = null;
+	move_dongle(freq, freq);
+}
+
+// dragged
+function slide(freq) {
 	current_freq = freq;
 	if (!connected)
 		return;
@@ -234,25 +250,26 @@ function tune(freq) {
 	const shown = shown_dongle();
 	if (!freq_busy && dongle_freq != null && Math.abs(freq - dongle_freq) <= station_fit()) {
 		set_station(freq);
-	} else if (shown != null && Math.abs(freq - shown) <= 2 * station_fit()) {
-			// near: the picture follows, the dongle when the mouse rests
+	} else {
+			// the picture follows, the dongle when the mouse rests
 		dongle_desired = Math.abs(freq - shown) <= station_fit() ? shown : freq - Math.sign(freq - shown) * station_fit();
 		post("freq", freq);
 		post_dongle();
 		drag_move();
-	} else {
-		dongle_desired = null;
-		move_dongle(freq, freq + BESIDE);
 	}
 }
 
-// the dongle typed: there at once, however small the move, and no farther from
-// the station than it fits, as when dragging
+// the dongle typed: there at once, however small the move. The station stays
+// if it fits in the band there, and otherwise comes along to the middle.
 function tune_dongle(freq) {
 	if (!connected)
 		return;
+	if (Math.abs(freq - current_freq) > station_fit()) {
+		centre(freq);
+		return;
+	}
 	dongle_desired = null;
-	move_dongle(current_freq, Math.min(Math.max(freq, current_freq - station_fit()), current_freq + station_fit()));
+	move_dongle(current_freq, freq);
 }
 
 // The dongle beside the station, as dragged: the same station, and no
@@ -574,6 +591,7 @@ const handlers = {
 	connect: connect,
 	disconnect: disconnect,
 	tune: tune,
+	slide: slide,
 	tune_dongle: tune_dongle,
 	tune_at: tune_at,
 	gain: gain,

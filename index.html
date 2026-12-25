@@ -75,12 +75,12 @@ on a computer or an Android device.
 <legend>Tune</legend>
 <label for="freq-input">station</label>
 <button onclick="step_freq(-1)" title="0.1 MHz down, or the left arrow key, with shift 1 MHz, or the mouse wheel over the spectrum">&minus;</button>
-<input type="text" inputmode="decimal" id="freq-input" autocomplete="off" size="6" title="type the frequency of the station in MHz and press enter: the dongle stays while the station is within its band"
+<input type="text" inputmode="decimal" id="freq-input" autocomplete="off" size="6" title="type the frequency of the station in MHz and press enter: the dongle stays while the station is within its band, and otherwise goes there too, with the station in the middle"
 	onkeydown="if (event.key == 'Enter') this.blur()" onchange="tune_to(this.value)">
 <span>MHz</span>
 <button onclick="step_freq(1)" title="0.1 MHz up, or the right arrow key, with shift 1 MHz, or the mouse wheel over the spectrum">+</button>
 <label for="dongle-input">dongle</label>
-<input type="text" inputmode="decimal" id="dongle-input" autocomplete="off" size="8" disabled title="where the dongle is, the middle of the RF spectrum: type a frequency in MHz and press enter to move it beside the station, which stays, so no farther than the station fits in its band"
+<input type="text" inputmode="decimal" id="dongle-input" autocomplete="off" size="8" disabled title="where the dongle is, the middle of the RF spectrum: type a frequency in MHz and press enter to move it: the station stays if it fits in the band there, and otherwise comes along to the middle"
 	onkeydown="if (event.key == 'Enter') this.blur()" onchange="tune_dongle(this.value)">
 <span>MHz</span>
 <span id="dongle-offset" title="how far the dongle is from the station"></span>
@@ -1122,10 +1122,11 @@ function tune_to(mhz) {
 	request_tune(freq);
 }
 
-	// the worker keeps it where the station fits, and tells where it went
+	// too far for the station to stay, it comes along, so only within the FM band
 function tune_dongle(mhz) {
 	const freq = Math.round(Number(String(mhz).replace(",", ".")) * 1000) * 1000;
-	if (!(freq > 0)) {
+	const stays = Math.abs(freq - current_freq) <= station_fit;
+	if (!(stays || freq >= BAND_LOW && freq <= BAND_HIGH)) {
 		show_dongle(true);
 		return;
 	}
@@ -1191,7 +1192,7 @@ function mouseMove(e) {
 	if (drag.station_only) {
 		const freq = Math.min(Math.max(drag.station + hz, BAND_LOW), BAND_HIGH);
 		if (Math.abs(freq - current_freq) > freq_spacing)
-			send("tune", Math.round(freq));
+			send("slide", Math.round(freq));
 		return;
 	}
 	const dongle = Math.min(Math.max(drag.dongle - hz, drag.station - station_fit), drag.station + station_fit);
