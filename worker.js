@@ -392,6 +392,9 @@ function move_dongle(freq, dongle) {
 					set_station(current_freq);
 				else
 					move_dongle(next.freq, next.dongle);
+			} else if (connected && pending.station != current_freq) {
+					// another station within the band while the dongle moved
+				set_station(current_freq);
 			}
 		});
 }
