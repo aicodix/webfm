@@ -24,6 +24,8 @@
 #rds-af { display: flex; flex-wrap: nowrap; gap: 0.3em; align-items: center; height: 2.2em; overflow-x: auto; overflow-y: hidden;
 	scrollbar-width: thin; white-space: nowrap; font-size: smaller; }
 #freq-input { width: 5em; }
+#dongle-input { width: 6em; }
+#dongle-offset { min-width: 10em; }
 #rds-af button { font-size: inherit; padding: 0.1em 0.4em; flex: none; }
 #rds-af button:disabled { font-weight: bold; }
 #rds-log { max-height: 30em; overflow: auto; margin: 0.5em 0 0; font-size: smaller; }
@@ -67,16 +69,21 @@ on a computer or an Android device.
 <legend>Receiver</legend>
 <button id="device-toggle" onclick="toggle_device(this);">Connect</button>
 <button id="status-bar" disabled>Not connected</button>
-<button id="actual-freq" disabled title="where the dongle is tuned, and how far the station is shifted from there">Tuner</button>
 <button id="record" onclick="record_iq()" disabled title="save 5 seconds of the raw samples, 8-bit I and Q at 2.4 MHz, as rtl_sdr writes them; the name of the file has the frequency and the gain, and &quot;changed&quot; if the automatic gain stepped meanwhile">record IQ</button>
 </fieldset>
 <fieldset>
 <legend>Tune</legend>
+<label for="freq-input">station</label>
 <button onclick="step_freq(-1)" title="0.1 MHz down, or the left arrow key, with shift 1 MHz, or the mouse wheel over the spectrum">&minus;</button>
-<input type="text" inputmode="decimal" id="freq-input" autocomplete="off" size="6" title="type a frequency in MHz and press enter"
+<input type="text" inputmode="decimal" id="freq-input" autocomplete="off" size="6" title="type the frequency of the station in MHz and press enter: the dongle stays while the station is within its band"
 	onkeydown="if (event.key == 'Enter') this.blur()" onchange="tune_to(this.value)">
 <span>MHz</span>
 <button onclick="step_freq(1)" title="0.1 MHz up, or the right arrow key, with shift 1 MHz, or the mouse wheel over the spectrum">+</button>
+<label for="dongle-input">dongle</label>
+<input type="text" inputmode="decimal" id="dongle-input" autocomplete="off" size="8" disabled title="where the dongle is, the middle of the RF spectrum: type a frequency in MHz and press enter to move it beside the station, which stays, so no farther than the station fits in its band"
+	onkeydown="if (event.key == 'Enter') this.blur()" onchange="tune_dongle(this.value)">
+<span>MHz</span>
+<span id="dongle-offset" title="how far the dongle is from the station"></span>
 </fieldset>
 <fieldset>
 <legend>Favorites</legend>
@@ -192,6 +199,8 @@ const freq_spacing = sample_rate / freq_bins;
 var current_freq = 106400000;
 	// where the dongle is, the middle of the RF spectrum
 var dongle_freq = current_freq;
+	// and where the tuner really is, which can be a little beside that
+var tuner_freq = null;
 var connected = false;
 
 const filters = [
@@ -250,9 +259,11 @@ function on_message(e) {
 			station_fit = msg.value.fit;
 			// where the dongle really is, which can be a little from where the picture is
 		const tuner = msg.value.tuner != null ? msg.value.tuner : dongle_freq;
-		const khz = Math.round((current_freq - tuner) / 1000);
-		document.getElementById("actual-freq").textContent = "tuner " + (tuner / 1e6).toFixed(3) + " MHz, station " +
-			(khz < 0 ? "\u2212" : "+") + Math.abs(khz) + " kHz";
+		tuner_freq = tuner;
+		show_dongle();
+		const khz = Math.round((tuner - current_freq) / 1000);
+		document.getElementById("dongle-offset").textContent = khz ? Math.abs(khz) + " kHz " +
+			(khz < 0 ? "below" : "above") : "on the station";
 		rf_centre.textContent = (dongle_freq / 1e6).toFixed(3) + " MHz";
 		show_names();
 		break;
@@ -281,9 +292,13 @@ function on_message(e) {
 		document.getElementById("gain-slider").disabled = !connected;
 		document.getElementById("gain-auto").disabled = !connected;
 		document.getElementById("record").disabled = !connected;
+		document.getElementById("dongle-input").disabled = !connected;
 		document.getElementById("record").textContent = "record IQ";
-		if (!connected)
+		if (!connected) {
 			document.getElementById("width").textContent = "";
+			document.getElementById("dongle-input").value = "";
+			document.getElementById("dongle-offset").textContent = "";
+		}
 		break;
 	}
 }
@@ -1105,6 +1120,22 @@ function tune_to(mhz) {
 		return;
 	}
 	request_tune(freq);
+}
+
+	// the worker keeps it where the station fits, and tells where it went
+function tune_dongle(mhz) {
+	const freq = Math.round(Number(String(mhz).replace(",", ".")) * 1000) * 1000;
+	if (!(freq > 0)) {
+		show_dongle(true);
+		return;
+	}
+	send("tune_dongle", freq);
+}
+
+function show_dongle(always) {
+	const input = document.getElementById("dongle-input");
+	if (tuner_freq != null && (always || document.activeElement != input))
+		input.value = (tuner_freq / 1e6).toFixed(3);
 }
 
 function step_freq(steps) {

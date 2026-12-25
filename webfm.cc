@@ -461,8 +461,9 @@ void detect_moves()
 
 DSP::BiquadCascade<cmplx, float, 2> iflp;
 // no normalizing before the demodulators, as they divide by the power: scaling
-// I and Q apart and taking the DC out of each distorts the station, and the
-// RTL2832U takes out the DC of a zero-IF tuner already
+// I and Q apart and taking the DC out of each distorts the station. What DC is
+// left is a spike in the middle of the RF spectrum, so with the dongle beside
+// the station it does no harm.
 DSP::FMD5<cmplx> demod;
 // A second demodulator for the multiplex spectrum and RDS, behind an IF filter
 // wide enough for all an FM station sends, 75 kHz of deviation and RDS at 57 kHz,

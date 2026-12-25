@@ -24,10 +24,13 @@ at its frequency. The dongle and the station are tuned separately:
 - Typing a frequency, the &minus; and + buttons, the arrow keys, the mouse
   wheel over the spectrum and the favorites tune the station. Within the
   band, the dongle stays where it is, a little beyond, it moves along so
-  the station stays at the edge, and farther away it goes to the station.
+  the station stays at the edge, and farther away it goes 0.3 MHz beside the
+  station, as in the middle of its band there is a spike, what is left of the
+  tuner's DC.
+- Typing a frequency for the dongle moves it beside the station, as dragging
+  does, also onto the station, if you want it there.
 
-The tuner button shows where the dongle is and how far the station is from
-it.
+Next to it is how far the dongle is from the station.
 
 Why: a strong station outside the 2.4 MHz still reaches the tuner's mixer,
 as its preselection rolls off slowly, and what the mixer and the IF stage

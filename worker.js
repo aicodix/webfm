@@ -215,7 +215,10 @@ var freq_next;
 // the shift, without tuning. One a little beyond, as when
 // dragging the rectangle or stepping past the edge, takes the dongle along,
 // so the station stays at the edge, and only for one farther away does the
-// dongle go to the station.
+// dongle go there, BESIDE it, as at the dongle's frequency there is a spike
+// left of the tuner's DC. Otherwise the dongle only moves when told to, even
+// with the spike in the station.
+const BESIDE = 300000;
 function station_fit() {
 	return sample_rate / 2 - wasm.station_cutoff();
 }
@@ -239,8 +242,17 @@ function tune(freq) {
 		drag_move();
 	} else {
 		dongle_desired = null;
-		move_dongle(freq, freq);
+		move_dongle(freq, freq + BESIDE);
 	}
+}
+
+// the dongle typed: there at once, however small the move, and no farther from
+// the station than it fits, as when dragging
+function tune_dongle(freq) {
+	if (!connected)
+		return;
+	dongle_desired = null;
+	move_dongle(current_freq, Math.min(Math.max(freq, current_freq - station_fit()), current_freq + station_fit()));
 }
 
 // The dongle beside the station, as dragged: the same station, and no
@@ -368,6 +380,9 @@ function move_dongle(freq, dongle) {
 	const from = shifts_pending.length ? shifts_pending[shifts_pending.length - 1].dongle : data_dongle;
 	const pending = { dongle: dongle, shift: current_freq - dongle, blocks: transfers + 2, station: current_freq };
 	shifts_pending.push(pending);
+		// just connected: nothing in flight from elsewhere to wait for
+	if (from == null)
+		module_shift(current_freq, current_freq - dongle);
 	wasm.expect_move(from != null ? dongle - from : 0, current_freq - dongle);
 	rtl.setCenterFrequency(dongle)
 		.then(actual => {
@@ -559,6 +574,7 @@ const handlers = {
 	connect: connect,
 	disconnect: disconnect,
 	tune: tune,
+	tune_dongle: tune_dongle,
 	tune_at: tune_at,
 	gain: gain,
 	log: on => { log_on = on; if (!on) rds_log.length = 0; },
