@@ -623,23 +623,6 @@ DSP::Biquad<float, float> guard;
 float pilot_pwr, guard_pwr, pilot_alpha;
 bool pilot_found;
 static constexpr float PILOT_FOUND = 6.31f, PILOT_LOST = 3.16f;
-// a triangle over this block and the one before
-struct Triangle
-{
-	cmplx rise, fall, last;
-	void operator()(cmplx x, float place)
-	{
-		rise += place * x;
-		fall += (1.f - place) * x;
-	}
-	cmplx finish(int length)
-	{
-		cmplx sum = (last + fall) / float(length);
-		last = rise;
-		rise = fall = cmplx(0.f, 0.f);
-		return sum;
-	}
-};
 // The audio leaves the demodulator by fast convolution too. The bins are 50 Hz
 // apart, so the pilot is on one, and L-R around 38 kHz comes down by taking its
 // bins from there. The hop is 190 cycles of the pilot, so its bin stands still
@@ -654,7 +637,11 @@ static const int AUDIO_EDGE = 18000 / AUDIO_SPACING, AUDIO_TAPS = 501;
 DSP::FastFourierTransform<AUDIO_BINS, cmplx, -1> audio_fwd;
 DSP::FastFourierTransform<960, cmplx, 1> audio_bwd48;
 DSP::FastFourierTransform<882, cmplx, 1> audio_bwd44;
-cmplx audio_time[AUDIO_BINS], audio_freq[AUDIO_BINS];
+// Both demodulators in one FFT, the audio's as the real part and the wide one's
+// for RDS as the imaginary one: the spectrum of a real signal is symmetric, and
+// so they come apart again. Only the bins below 60 kHz are needed.
+cmplx audio_time[AUDIO_BINS], audio_both[AUDIO_BINS], audio_freq[AUDIO_BINS], wide_freq[AUDIO_BINS];
+static const int WIDE_EDGE = 60000 / AUDIO_SPACING;
 int audio_pos = AUDIO_HOP;
 // the lowpass, and with it the de-emphasis
 float audio_lowpass[AUDIO_EDGE + 1];
@@ -665,6 +652,18 @@ int audio_size = 960, audio_parts = 1;
 static const int AUDIO_PARTS = 4;
 cmplx audio_main[AUDIO_PARTS][960], audio_side[AUDIO_PARTS][960];
 DSP::EMA<cmplx, float> bias;
+
+void audio_split()
+{
+	for (int i = 0; i <= WIDE_EDGE; ++i) {
+		int k = (AUDIO_BINS - i) % AUDIO_BINS;
+		cmplx a = audio_both[i], b = conj(audio_both[k]);
+		cmplx sum = 0.5f * (a + b), dif = 0.5f * (a - b);
+		audio_freq[i] = sum;
+		audio_freq[k] = conj(sum);
+		wide_freq[i] = cmplx(dif.imag(), -dif.real());
+	}
+}
 
 void audio_filter()
 {
@@ -718,28 +717,31 @@ void audio_take(cmplx (*out)[960], int bin, cmplx turn)
 // blocks, which hardly changes, so that is a mean over half a second, and along
 // it the phase is smoothed over a few blocks. Both are running means at first, so
 // it is right at once.
-cmplx pilot_phasor, pilot_last, pilot_turns, pilot_step(1.f, 0.f);
-int pilot_count;
-
-void pilot_restart()
+struct Pilot
 {
-	pilot_count = 0;
-	pilot_phasor = pilot_last = pilot_turns = cmplx(0.f, 0.f);
-	pilot_step = cmplx(1.f, 0.f);
-}
-
-void track_pilot()
-{
-	cmplx pilot = audio_freq[PILOT_BIN] - 0.5f * (audio_freq[PILOT_BIN - 1] + audio_freq[PILOT_BIN + 1]);
-	pilot_count = min(pilot_count + 1, 1000);
-	pilot_turns = DSP::lerp(pilot_turns, pilot * conj(pilot_last), 1.f / min(pilot_count, 50));
-	pilot_last = pilot;
-	float length = abs(pilot_turns);
-	if (length > 0.f)
-		pilot_step = pilot_turns / length;
-	pilot_phasor = DSP::lerp(pilot_phasor * pilot_step, pilot, 1.f / min(pilot_count, 4));
-}
-
+	cmplx phasor, last, turns, step = cmplx(1.f, 0.f);
+	int count;
+	void restart()
+	{
+		*this = Pilot();
+	}
+	void operator()(const cmplx *bins)
+	{
+		cmplx pilot = bins[PILOT_BIN] - 0.5f * (bins[PILOT_BIN - 1] + bins[PILOT_BIN + 1]);
+		count = min(count + 1, 1000);
+		turns = DSP::lerp(turns, pilot * conj(last), 1.f / min(count, 50));
+		last = pilot;
+		float length = abs(turns);
+		if (length > 0.f)
+			step = turns / length;
+		phasor = DSP::lerp(phasor * step, pilot, 1.f / min(count, 4));
+	}
+	cmplx unit() const
+	{
+		return phasor / (abs(phasor) + 1e-20f);
+	}
+};
+Pilot audio_pilot, rds_pilot;
 
 float decibel(float power)
 {
@@ -852,33 +854,33 @@ cmplx stereo_blend(cmplx lr, float quad)
 // phase between them. Without a pilot, or when RDS is not locked to it, a
 // Costas loop takes out the phase and the small offset of the carrier, and
 // whichever of the two gives the clearer BPSK is used.
-// A triangle over 32 samples decimates 300 kHz to 18.75 kHz and puts double
-// nulls near 0, 19, 38 and 76 kHz, so neither the bass nor the pilot fold onto
-// RDS, and the lowpass keeps its 2.4 kHz. A matched filter for the biphase
-// symbols, with early-late timing, gives the bits for the worker.
+// RDS comes from the FFT of the audio, by fast convolution as well: 57 kHz is on
+// a bin too and stands still like the pilot, and at 19 kHz a bit has 16 samples.
+// The filter is the matched one for the symbols as the standard shapes them, a
+// biphase pair of impulses through half a cosine, up to 2375 Hz: it takes the
+// least noise, no bit reaches into the next, and nothing of L-R comes through.
+// Early-late timing then gives the bits for the worker.
 static const int RDS_BITS = 256;
-static const int RDS_RATE = 18750;
+static const int RDS_RATE = 19000, RDS_SIZE = RDS_RATE / AUDIO_SPACING;
+static const int RDS_BIN = 3 * PILOT_BIN, RDS_EDGE = 47, RDS_SPB = 16;
+static_assert(RDS_BIN + RDS_EDGE <= WIDE_EDGE, "RDS must be in the bins");
+DSP::FastFourierTransform<RDS_SIZE, cmplx, 1> rds_bwd;
+cmplx rds_freq_in[RDS_SIZE], rds_time[RDS_SIZE];
+float rds_response[RDS_EDGE + 1];
 // soft bits: positive for a zero, negative for a one, 32 for a typical clean bit
 signed char rds_bits[RDS_BITS];
 int rds_count;
-cmplx rds_osc(1.f, 0.f), rds_step, rds_carrier(1.f, 0.f);
-Triangle rds_acc, pilot_acc;
-// the pilot mixed down with the cube root of the oscillator, and smoothed, and
-// the square of RDS against its cube, over about half a second: BPSK squared
+cmplx rds_carrier(1.f, 0.f);
+// the square of RDS against the cube of the pilot, over about half a second: BPSK squared
 // has a fixed phase, twice that of RDS against the pilot, as long as RDS is
 // locked to it, and a phase that turns or wanders when not, or without pilot
-cmplx pilot_lp1, pilot_lp2, rds_square, rds_fine(1.f, 0.f);
+cmplx rds_square, rds_fine(1.f, 0.f);
 float rds_square_power;
 int rds_square_count = -RDS_RATE / 5;
 bool rds_by_pilot;
-int rds_decim = 16, rds_pos, rds_renorm;
-DSP::BiquadCascade<cmplx, float, 2> rds_lp;
 float rds_freq, rds_power = 1.f;
-// the matched filter: the most recent half bit minus the half bit before it,
-// complex, the real part for the bits, the imaginary one only for the picture
-cmplx rds_line[16], rds_recent, rds_older;
-int rds_line_pos;
-// its outputs, for the timing of the bits
+// the outputs of the matched filter, for the timing of the bits: the real part
+// is for them, the imaginary one only for the picture
 cmplx rds_hist[32];
 // the symbols at the moment of each bit, the last RDS_POINTS of them, for
 // the constellation
@@ -891,7 +893,6 @@ static const int CONSTELLATION_SIZE = 256;
 Image<int, CONSTELLATION_SIZE, CONSTELLATION_SIZE> constellation;
 long long rds_n;
 double rds_next;
-float rds_spb;
 float rds_last;
 // the mean magnitude at the moments of the bits and half a bit before
 float rds_on, rds_off;
@@ -923,13 +924,10 @@ cmplx rds_at(double t)
 	return (1.f - f) * rds_hist[i & 31] + f * rds_hist[(i + 1) & 31];
 }
 
+// x: out of the matched filter, p: the cube of the pilot, of magnitude one
 void rds_sample(cmplx x, cmplx p)
 {
-	x = rds_lp(x);
-	pilot_lp1 = DSP::lerp(pilot_lp1, p, 0.01f);
-	pilot_lp2 = DSP::lerp(pilot_lp2, pilot_lp1, 0.01f);
-	cmplx u = pilot_lp2 / (abs(pilot_lp2) + 1e-20f);
-	cmplx zp = x * conj(u * u * u);
+	cmplx zp = x * conj(p);
 	// a running mean at first, so it is right from the start, but only
 	// after a fifth of a second, as the filters settle after tuning
 	rds_square_count = min(rds_square_count + 1, 10000);
@@ -957,14 +955,7 @@ void rds_sample(cmplx x, cmplx p)
 	float d = rds_freq + RDS_ALPHA * err;
 	rds_carrier *= cmplx(1.f - 0.5f * d * d, d);
 	rds_carrier /= abs(rds_carrier);
-	cmplx v = rds_by_pilot ? zp : z;
-	cmplx mid = rds_line[(rds_line_pos + 8) & 15];
-	cmplx out = rds_line[rds_line_pos];
-	rds_recent += v - mid;
-	rds_older += mid - out;
-	rds_line[rds_line_pos] = v;
-	rds_line_pos = (rds_line_pos + 1) & 15;
-	rds_hist[rds_n & 31] = rds_recent - rds_older;
+	rds_hist[rds_n & 31] = rds_by_pilot ? zp : z;
 	if (double(rds_n) >= rds_next + RDS_EARLY) {
 		cmplx symbol = rds_at(rds_next);
 		float y = symbol.real();
@@ -974,16 +965,16 @@ void rds_sample(cmplx x, cmplx p)
 		rds_point_pos = (rds_point_pos + 1) % RDS_POINTS;
 		++rds_point_count;
 		float e = (late - early) / (late + early + 1e-20f);
-		rds_next += rds_spb + RDS_TIMING * e;
+		rds_next += RDS_SPB + RDS_TIMING * e;
 		// early-late timing can also settle half a bit off, between two bits,
 		// where the output is the sum of both: zero or twice as large, so the
 		// constellation shows dashes and the bits are garbage. In the middle
 		// the magnitude is the same every bit and larger on average, so when
 		// the samples half a bit earlier are clearly larger, jump there.
 		rds_on = DSP::lerp(rds_on, abs(y), 0.02f);
-		rds_off = DSP::lerp(rds_off, abs(rds_at(rds_next - 1.5 * rds_spb).real()), 0.02f);
+		rds_off = DSP::lerp(rds_off, abs(rds_at(rds_next - 1.5 * RDS_SPB).real()), 0.02f);
 		if (++rds_since > 128 && rds_off > 1.25f * rds_on) {
-			rds_next += .5 * rds_spb;
+			rds_next += .5 * RDS_SPB;
 			rds_on = rds_off;
 			rds_since = 0;
 		}
@@ -1007,23 +998,35 @@ void rds_sample(cmplx x, cmplx p)
 	++rds_n;
 }
 
-// the pilot accumulated over the block: a sine of the pilot's phase is
-// (e^jx - e^-jx) / 2j, so the oscillator leaves a phasor of half its
-// amplitude, turned by -90 degrees
-void rds_input(float mpx)
+void rds_filter()
 {
-	// at 19 kHz, so its cube at 57 kHz is in step with the cube of the pilot
-	rds_osc *= rds_step;
-	if (++rds_renorm >= 4096) {
-		rds_renorm = 0;
-		rds_osc /= abs(rds_osc);
+	for (int i = 0; i <= RDS_EDGE; ++i)
+		rds_response[i] = DSP::UnitCircle<float>::sin(i, 2 * RDS_EDGE + 1) *
+			DSP::UnitCircle<float>::cos(i, 2 * (2 * RDS_EDGE + 1)) / AUDIO_BINS;
+}
+
+void rds_block_in()
+{
+	for (int i = RDS_EDGE + 1; i < RDS_SIZE - RDS_EDGE; ++i)
+		rds_freq_in[i] = cmplx(0.f, 0.f);
+	for (int i = 0; i <= RDS_EDGE; ++i) {
+			// odd, as the second half of a bit is the first one upside down
+		rds_freq_in[(RDS_SIZE - i) % RDS_SIZE] = -rds_response[i] * wide_freq[RDS_BIN - i];
+		rds_freq_in[i] = rds_response[i] * wide_freq[RDS_BIN + i];
 	}
-	float place = (rds_pos + 0.5f) / rds_decim;
-	pilot_acc(mpx * rds_osc, place);
-	rds_acc(mpx * (rds_osc * rds_osc * rds_osc), place);
-	if (++rds_pos >= rds_decim) {
-		rds_pos = 0;
-		rds_sample(rds_acc.finish(rds_decim), pilot_acc.finish(rds_decim));
+	rds_bwd(rds_time, rds_freq_in);
+	rds_pilot(wide_freq);
+		// the pilot turns by one step over the hop, its cube by three, and starts
+		// half a hop before the middle of the block
+	cmplx half = rds_pilot.step + cmplx(1.f, 0.f);
+	half = abs(half) > 1e-3f ? half / abs(half) : cmplx(0.f, 1.f);
+	cmplx first = rds_pilot.unit() * conj(half);
+	cmplx cube = first * first * first;
+	float each = 3.f * DSP::atan2(rds_pilot.step.imag(), rds_pilot.step.real()) / (RDS_SIZE / 2);
+	cmplx step(1.f - 0.5f * each * each, each);
+	for (int i = RDS_SIZE / 4; i < RDS_SIZE / 4 + RDS_SIZE / 2; ++i) {
+		rds_sample(rds_time[i], cube);
+		cube *= step;
 	}
 }
 
@@ -1067,20 +1070,22 @@ void draw_constellation()
 
 void produce_audio()
 {
-	audio_fwd(audio_freq, audio_time);
+	audio_fwd(audio_both, audio_time);
+	audio_split();
+	rds_block_in();
 	audio_take(audio_main, 0, cmplx(1.f, 0.f));
 	cmplx turn, step;
 	if (!mono) {
-		track_pilot();
+		audio_pilot(audio_freq);
 			// twice the pilot's phase, and L-R is on the sine
-		cmplx unit = pilot_phasor / (abs(pilot_phasor) + 1e-20f);
+		cmplx unit = audio_pilot.unit();
 		turn = cmplx(0.f, -2.f) * conj(unit * unit);
 		audio_take(audio_side, 2 * PILOT_BIN, turn);
 			// it turns twice as fast as the pilot, so from half a hop before
 			// the middle, where the output starts, by one step of the pilot
-		float each = -2.f * DSP::atan2(pilot_step.imag(), pilot_step.real()) / (audio_parts * audio_size / 2);
+		float each = -2.f * DSP::atan2(audio_pilot.step.imag(), audio_pilot.step.real()) / (audio_parts * audio_size / 2);
 		step = cmplx(1.f - 0.5f * each * each, each);
-		turn = pilot_step;
+		turn = audio_pilot.step;
 	}
 		// the first and the last quarter are for the filter
 	for (int i = audio_parts * audio_size / 4; i < audio_parts * audio_size * 3 / 4; ++i) {
@@ -1118,7 +1123,6 @@ void produce_output()
 	for (int i = 0; i < STATION; ++i) {
 		float phase = demod(station[i]);
 		float multiplex = demod_mpx(wide[i]);
-		rds_input(multiplex);
 		mpx_input[mpx_pos] = cmplx(mpx_window[mpx_pos] * multiplex, 0.f);
 		if (++mpx_pos >= MPX_BINS) {
 			mpx_pos = 0;
@@ -1131,7 +1135,7 @@ void produce_output()
 			pilot_pwr = DSP::lerp(pilot_pwr, pilot * pilot, pilot_alpha);
 			guard_pwr = DSP::lerp(guard_pwr, g * g, pilot_alpha);
 		}
-		audio_time[audio_pos] = cmplx(phase, 0.f);
+		audio_time[audio_pos] = cmplx(phase, multiplex);
 		if (++audio_pos >= AUDIO_BINS) {
 			produce_audio();
 			for (int k = 0; k < AUDIO_HOP; ++k)
@@ -1230,7 +1234,12 @@ void tuned()
 		blend_gain = 0.f;
 	pilot_found = false;
 	pilot_pwr = guard_pwr = 0.f;
-	pilot_restart();
+	audio_pilot.restart();
+	rds_pilot.restart();
+		// the loop may have drifted off in noise, and the phase against the
+		// pilot was that of another station
+	rds_freq = 0.f;
+	rds_by_pilot = false;
 	rds_llr_count = -RDS_SETTLE;
 	rds_square_count = -RDS_RATE / 5;
 	rds_point_count = 0;
@@ -1440,10 +1449,7 @@ void change_irate(int rate)
 	bandpass.bandpass(19000, cur_srate, 24);
 	guard.bandpass(17500, cur_srate, 24);
 	pilot_alpha = 1.f / (0.05f * cur_srate);
-	rds_decim = max(1, cur_srate / RDS_RATE);
-	rds_step = cmplx(DSP::UnitCircle<float>::cos(19000, cur_srate), -DSP::UnitCircle<float>::sin(19000, cur_srate));
-	rds_lp.lowpass(2400, cur_srate / rds_decim);
-	rds_spb = float(cur_srate / rds_decim) / 1187.5f;
+	rds_filter();
 }
 
 void change_orate(int rate)
@@ -1503,7 +1509,7 @@ void change_type(int type)
 			mono = false;
 			blend = true;
 	}
-	pilot_restart();
+	audio_pilot.restart();
 	select.lowpass(cur_cutoff, cur_irate);
 	blend_restart();
 }

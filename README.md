@@ -86,7 +86,8 @@ make check                  # checks version.js against version.mjs
   by fast convolution, down to 300 kHz, with long filters of linear phase, once
   for the audio and once, wider, for the multiplex and RDS. The demodulators
   run there, and another fast convolution, with the pilot on a bin, takes L+R and
-  L-R to the rate of the sound card, with the de-emphasis in it.
+  L-R to the rate of the sound card, with the de-emphasis in it, and RDS through
+  its matched filter to 16 samples per bit.
   The RF spectrum is the power of the same bins, each pixel through a filter
 - `audio.js`: an audio worklet that plays the samples and follows the clock
   drift between the dongle and the sound card
