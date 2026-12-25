@@ -15,7 +15,6 @@ Copyright 2019 Ahmet Inan <inan@aicodix.de>
 #include "biquad.hh"
 #include "window.hh"
 #include "filter.hh"
-#include "coeffs.hh"
 #include "movext.hh"
 #include "osd.hh"
 
@@ -26,21 +25,7 @@ static const int BINS = 1024;
 static const int INPUT = 32768;
 unsigned char buffer[2 * INPUT];
 cmplx samples[SAMPLES];
-cmplx output[BINS];
 float dB_rf[BINS];
-DSP::FastFourierTransform<BINS, cmplx, -1> fwd;
-// the STFT of example4: a polyphase filter bank, a window over TAPS times BINS
-// samples, Hann times a sinc with its cutoff one bin away, folded into BINS for
-// each FFT and moved along by BINS. The bins are flat to half a bin off and
-// nothing leaks past one and a half, where a plain window leaks everywhere.
-// Normalized, so a tone of amplitude one still gives a bin of power one.
-// No averaging across blocks: each line is the mean power of the 32 FFTs of
-// its block, moved along by BINS, the first reaching back into the block before.
-static const int TAPS = 3;
-DSP::Hann<float> rf_hann;
-DSP::LowPass2<float> rf_lowpass(1, BINS);
-DSP::Coeffs<TAPS * BINS, float, true> rf_window(&rf_hann, &rf_lowpass);
-cmplx rf_folded[BINS];
 
 // The station goes from the dongle's rate to an eighth of it, 300 kHz, by fast
 // convolution: one FFT over the block and OVERLAP samples before it, of which
@@ -54,10 +39,32 @@ static const int STATION_BINS = FRONT_BINS / DECIMATE;
 static const int STATION = INPUT / DECIMATE;
 DSP::FastFourierTransform<FRONT_BINS, cmplx, -1> front_fwd;
 DSP::FastFourierTransform<STATION_BINS, cmplx, 1> front_bwd;
-// the end of the blocks before, then this block, for the RF spectrum too
-cmplx front_hist[FRONT_BINS], front_freq[FRONT_BINS];
+// the end of the block before, then this block
+cmplx front_hist[FRONT_BINS];
 cmplx station_freq[STATION_BINS], station_time[STATION_BINS];
-float rf_pwr[BINS];
+
+// The RF spectrum comes from the same FFT: each pixel is the mean power behind a
+// filter of its own, which by Parseval is the power of the bins, weighted by the
+// filter's response, without going back to time. The bins alone would see the
+// block as going around in a circle, and the jump from its end to its start
+// leaks everywhere. So the block has to fade in and out over the overlaps, and
+// as the powers of the fades of two blocks add up to one, every sample counts
+// the same. The stations need the bins without the fades, so they are done after
+// the FFT: a product in time is a convolution in frequency, and as the fades are
+// smooth, FADE_REACH bins to each side are enough for 80 dB.
+static const int PIXEL_BINS = FRONT_BINS / BINS;
+static_assert(PIXEL_BINS * BINS == FRONT_BINS, "a pixel must be a whole number of bins");
+static const int FADE_REACH = 8;
+float fade_freq[FADE_REACH + 1];
+// Hann times a sinc with its cutoff half a pixel away: 6 dB down at the border
+// to the next pixel, 60 dB at its middle and 80 dB half a pixel further
+static const int PIXEL_TAPS = 8 * BINS, PIXEL_REACH = 3 * PIXEL_BINS / 2;
+float pixel_weight[2 * PIXEL_REACH + 1];
+// the power of the bins, from the lowest frequency to the highest, and with
+// room at both ends for what goes around, as the bins themselves
+float bin_power[FRONT_BINS + 2 * PIXEL_REACH];
+cmplx front_ring[FRONT_BINS + 2 * FADE_REACH];
+cmplx *const front_freq = front_ring + FADE_REACH;
 
 bool show_rainbow = true;
 int draw_color = 0;
@@ -325,6 +332,9 @@ int rainbow(float v)
 	return rgba(r, g, b, a);
 }
 
+float decibel(float);
+void setup_spectrum();
+
 void _start()
 {
 	DSP::Hann<float> hann;
@@ -332,6 +342,7 @@ void _start()
 		mpx_window[i] = hann(i, MPX_BINS);
 	for (int i = 0; i < BINS; ++i)
 		spectrogram.vline(i, rainbow((float)i/BINS));
+	setup_spectrum();
 }
 
 cmplx convert(unsigned char *inp)
@@ -517,6 +528,62 @@ struct Selector
 		return station_time + OVERLAP / 2 / DECIMATE;
 	}
 };
+
+void setup_spectrum()
+{
+	cmplx *time = Selector::front_time();
+		// the fades, symmetric around the middle, so their spectrum is real
+	for (int i = 0; i < FRONT_BINS; ++i) {
+		int k = min(min(i, FRONT_BINS - i), OVERLAP);
+		float s = DSP::UnitCircle<float>::sin(k, 4 * OVERLAP);
+		// a quarter of a turn at most, in small steps
+		int n = nearbyint(s * s * (1 << 24));
+		time[i] = cmplx(DSP::UnitCircle<float>::sin(n, 1 << 26) / FRONT_BINS, 0.f);
+	}
+	front_fwd(front_freq, time);
+	for (int i = 0; i <= FADE_REACH; ++i)
+		fade_freq[i] = front_freq[i].real();
+		// the filter of a pixel
+	DSP::Hann<float> hann;
+	DSP::LowPass2<float> sinc(1, 2 * BINS);
+	float sum = 0.f;
+	for (int i = 0; i < PIXEL_TAPS; ++i)
+		sum += hann(i, PIXEL_TAPS) * sinc(i, PIXEL_TAPS);
+	for (int i = 0; i < FRONT_BINS; ++i)
+		time[i] = cmplx(i < PIXEL_TAPS ? hann(i, PIXEL_TAPS) * sinc(i, PIXEL_TAPS) / sum : 0.f, 0.f);
+	front_fwd(front_freq, time);
+		// scaled, so a tone of amplitude one gives a pixel of power one: the
+		// power of the fades adds up to INPUT samples
+	for (int i = -PIXEL_REACH; i <= PIXEL_REACH; ++i)
+		pixel_weight[PIXEL_REACH + i] = norm(front_freq[abs(i)]) / (float(FRONT_BINS) * INPUT);
+}
+
+void measure_spectrum()
+{
+	for (int i = 0; i < FADE_REACH; ++i) {
+		front_ring[i] = front_ring[FRONT_BINS + i];
+		front_ring[FRONT_BINS + FADE_REACH + i] = front_freq[i];
+	}
+	float *power = bin_power + PIXEL_REACH;
+	for (int i = 0; i < FRONT_BINS; ++i) {
+		const cmplx *bin = front_freq + (i + FRONT_BINS / 2) % FRONT_BINS;
+		cmplx sum = fade_freq[0] * bin[0];
+		for (int k = 1; k <= FADE_REACH; ++k)
+			sum += fade_freq[k] * (bin[-k] + bin[k]);
+		power[i] = norm(sum);
+	}
+	for (int i = 0; i < PIXEL_REACH; ++i) {
+		bin_power[i] = bin_power[FRONT_BINS + i];
+		power[FRONT_BINS + i] = power[i];
+	}
+	for (int b = 0; b < BINS; ++b) {
+		float sum = 0.f;
+		for (int i = 0; i <= 2 * PIXEL_REACH; ++i)
+			sum += pixel_weight[i] * bin_power[PIXEL_BINS * b + i];
+		dB_rf[b] = decibel(sum + 1e-30f);
+	}
+}
+
 // The phase from each sample to the next, by its real angle: at this rate the
 // station turns by up to a quarter between two, too much to take the sine for
 // the angle. The difference is the mean of the frequency between the samples,
@@ -955,9 +1022,8 @@ void draw_constellation()
 
 void produce_output()
 {
-		// the station's filters, both from the one FFT
+		// the station's filters, both from the one FFT, as the RF spectrum
 	int bin = int(nearbyint(float(shift_hz) * (float(FRONT_BINS) / cur_irate)));
-	front_fwd(front_freq, front_hist);
 		// so the oscillator goes on from block to block, also when the shift
 		// changes: a tenth of a turn per bin over half of the overlap, where
 		// the output starts, and eight over the block, the other way around
@@ -1037,24 +1103,9 @@ void process_input()
 		front_hist[i] = front_hist[INPUT + i];
 	for (int i = 0; i < INPUT; ++i)
 		front_hist[OVERLAP + i] = convert(buffer + 2 * i);
+	front_fwd(front_freq, front_hist);
 		// the RF spectrum first, to see whether the dongle moved, before the demodulators
-	for (int i = 0; i < BINS; ++i)
-		rf_pwr[i] = 0.f;
-	for (int k = 0; k < INPUT; k += BINS) {
-		const cmplx *rf_input = front_hist + OVERLAP - (TAPS - 1) * BINS + k;
-		for (int i = 0; i < BINS; ++i)
-			rf_folded[i] = rf_window[i] * rf_input[i];
-		for (int j = 1; j < TAPS; ++j)
-			for (int i = 0; i < BINS; ++i)
-				rf_folded[i] += rf_window[BINS * j + i] * rf_input[BINS * j + i];
-		fwd(output, rf_folded);
-		for (int i = 0; i < BINS; ++i)
-			rf_pwr[i] += norm(output[i]) * (float(BINS) / INPUT);
-	}
-	for (int i = 0; i < (BINS+1)/2; ++i)
-		dB_rf[i+BINS/2] = decibel(rf_pwr[i] + 1e-30f);
-	for (int i = (BINS+1)/2; i < BINS; ++i)
-		dB_rf[i-(BINS+1)/2] = decibel(rf_pwr[i] + 1e-30f);
+	measure_spectrum();
 	detect_moves();
 	stereo.fill(draw_color);
 	produce_output();
