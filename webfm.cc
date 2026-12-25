@@ -12,8 +12,6 @@ Copyright 2019 Ahmet Inan <inan@aicodix.de>
 #include "ema.hh"
 #include "fmd.hh"
 #include "biquad.hh"
-#include "normalize.hh"
-#include "calculus.hh"
 #include "window.hh"
 #include "filter.hh"
 #include "coeffs.hh"
@@ -462,7 +460,9 @@ void detect_moves()
 }
 
 DSP::BiquadCascade<cmplx, float, 2> iflp;
-DSP::NormalizeIQ<cmplx> normalize;
+// no normalizing before the demodulators, as they divide by the power: scaling
+// I and Q apart and taking the DC out of each distorts the station, and the
+// RTL2832U takes out the DC of a zero-IF tuner already
 DSP::FMD5<cmplx> demod;
 // A second demodulator for the multiplex spectrum and RDS, behind an IF filter
 // wide enough for all an FM station sends, 75 kHz of deviation and RDS at 57 kHz,
@@ -470,9 +470,8 @@ DSP::FMD5<cmplx> demod;
 // even its 100 kHz for WFM cut the RDS sidebands at loud passages.
 static const int MPX_CUTOFF = 130000;
 DSP::BiquadCascade<cmplx, float, 2> iflp_mpx;
-DSP::NormalizeIQ<cmplx> normalize_mpx;
 DSP::FMD5<cmplx> demod_mpx;
-DSP::Biquad<float, float> notch, bandpass;
+DSP::Biquad<float, float> bandpass;
 // the pilot against the empty guard band below it, at 17.5 kHz: about 12 dB
 // with any pilot, as the bandpass at 19 kHz leaks that much into the other,
 // and about 0 dB without one, so stereo only opens with a pilot found
@@ -480,7 +479,16 @@ DSP::Biquad<float, float> guard;
 float pilot_pwr, guard_pwr, pilot_alpha;
 bool pilot_found;
 static constexpr float PILOT_FOUND = 6.31f, PILOT_LOST = 3.16f;
-DSP::Differentiator<float> diff;
+// The pilot as the audio demodulator gives it, tracked by a loop about 20 Hz
+// wide at the rate of RDS, against the 19 kHz oscillator of RDS. The loop is of
+// second order, so an offset of the pilot, from the station or from the crystal
+// of the dongle, leaves no phase error, which twice would be in the 38 kHz.
+// From it come a clean sine and cosine for L-R, where switching with a square
+// wave also brings in what is around 114 kHz, and the pilot itself, to be
+// subtracted instead of notched, which would turn the phase of L-R.
+cmplx track_acc, track_lp1, track_lp2, track_carrier(1.f, 0.f);
+float track_freq, track_amp;
+static constexpr float TRACK_ALPHA = 0.003f, TRACK_BETA = 0.0000045f;
 DSP::BiquadCascade<cmplx, float, 4> aalp;
 DSP::EMA<cmplx, float> deemp, bias;
 DSP::BiquadCascade<float, float, 4> mpxlp;
@@ -549,7 +557,6 @@ void draw_stereo()
 // noise in L-R. Compared with the power of L+R, the stereo width follows.
 DSP::BiquadCascade<float, float, 4> quadlp;
 DSP::EMA<float, float> quad_deemp, quad_bias;
-float quad_cos, pilot_prev, pilot_prev2, level_prev;
 float main_pwr, noise_pwr, blend_gain = 0.f, blend_alpha, blend_fast, blend_slow;
 // the meter ignores the first half second after starting, tuning or changing
 // the mode, as the filters settle, and then starts with a running mean
@@ -746,7 +753,30 @@ void rds_sample(cmplx x, cmplx p)
 	++rds_n;
 }
 
-void rds_input(float mpx)
+// the pilot accumulated over the block: a sine of the pilot's phase is
+// (e^jx - e^-jx) / 2j, so the oscillator leaves a phasor of half its
+// amplitude, turned by -90 degrees
+void track_pilot(cmplx p)
+{
+	cmplx z = p * conj(track_carrier);
+		// loud audio leaks through the accumulating, far stronger than the
+		// pilot, so it goes first, with two poles at 300 Hz, too fast for the
+		// loop to notice: normalizing is not linear and would let it in
+	track_lp1 = DSP::lerp(track_lp1, z, 0.1f);
+	track_lp2 = DSP::lerp(track_lp2, track_lp1, 0.1f);
+	track_amp = DSP::lerp(track_amp, track_lp2.real(), 0.01f);
+		// normalized by the phasor itself, so without a pilot noise does not
+		// throw it around, and it pulls in from any phase
+	float err = track_lp2.imag() / (abs(track_lp2) + 1e-20f);
+		// 20 Hz either side, far more than any pilot is off
+	const float limit = 6.2831853f * 20.f / RDS_RATE;
+	track_freq = min(max(track_freq + TRACK_BETA * err, -limit), limit);
+	float d = track_freq + TRACK_ALPHA * err;
+	track_carrier *= cmplx(1.f - 0.5f * d * d, d);
+	track_carrier /= abs(track_carrier);
+}
+
+void rds_input(float mpx, float audio)
 {
 	// at 19 kHz, so its cube at 57 kHz is in step with the cube of the pilot
 	rds_osc *= rds_step;
@@ -755,11 +785,13 @@ void rds_input(float mpx)
 		rds_osc /= abs(rds_osc);
 	}
 	pilot_acc += mpx * rds_osc;
+	track_acc += audio * rds_osc;
 	rds_acc += mpx * (rds_osc * rds_osc * rds_osc);
 	if (++rds_pos >= rds_decim) {
 		rds_pos = 0;
 		rds_sample(rds_acc / float(rds_decim), pilot_acc / float(rds_decim));
-		rds_acc = pilot_acc = cmplx(0.f, 0.f);
+		track_pilot(track_acc / float(rds_decim));
+		rds_acc = pilot_acc = track_acc = cmplx(0.f, 0.f);
 	}
 }
 
@@ -812,12 +844,12 @@ void produce_output()
 			shift_osc *= shift_step;
 		}
 		cmplx iq = iflp(station);
-		iq = normalize(iq);
 		float phase = demod(iq);
 		cmplx wide = iflp_mpx(station);
-		wide = normalize_mpx(wide);
 		float multiplex = demod_mpx(wide);
-		rds_input(multiplex);
+			// the pilot's sine and minus j times its cosine
+		cmplx turn = track_carrier * conj(rds_osc * rds_step);
+		rds_input(multiplex, phase);
 		float mpx = mpxlp(multiplex);
 		if (++mpx_count >= MPX_DECIMATE) {
 			mpx_count = 0;
@@ -829,25 +861,16 @@ void produce_output()
 					mpx_pwr[k] = DSP::lerp(mpx_pwr[k], mpx_scale * norm(mpx_output[k]), 0.2f);
 			}
 		}
-		float pilot = bandpass(phase);
-		float level = notch(phase);
-		float delta = diff(pilot);
-		float twice = pilot * delta;
+		float sine = turn.real(), cosine = -turn.imag();
+		float level = phase - 2.f * track_amp * sine;
 		float side = 0.f, quad = 0.f;
 		if (!mono) {
-			float g = guard(phase);
+			float pilot = bandpass(phase), g = guard(phase);
 			pilot_pwr = DSP::lerp(pilot_pwr, pilot * pilot, pilot_alpha);
 			guard_pwr = DSP::lerp(guard_pwr, g * g, pilot_alpha);
-			side = 1.5707963f * (twice >= 0.f ? level : -level);
-				// the cosine from the central difference around the previous
-				// pilot sample, so it and the sine are of the same moment,
-				// as is the previous multiplex sample they switch
-			float c = quad_cos * (pilot - pilot_prev2), s = pilot_prev;
-			quad = 1.5707963f * (c * c >= s * s ? level_prev : -level_prev);
+			side = 4.f * sine * cosine * level;
+			quad = 2.f * (cosine * cosine - sine * sine) * level;
 		}
-		pilot_prev2 = pilot_prev;
-		pilot_prev = pilot;
-		level_prev = level;
 		cmplx tmp(level + side, level - side);
 		tmp = aalp(tmp);
 		quad = quadlp(quad);
@@ -1175,12 +1198,9 @@ void change_irate(int rate)
 {
 	cur_irate = rate;
 	iflp.lowpass(cur_cutoff, rate);
-	normalize.samples(rate / 10);
 	demod.bandwidth(150000.f / rate);
 	iflp_mpx.lowpass(MPX_CUTOFF, rate);
-	normalize_mpx.samples(rate / 10);
 	demod_mpx.bandwidth(150000.f / rate);
-	notch.notch(19000, rate, 24);
 	bandpass.bandpass(19000, rate, 24);
 	guard.bandpass(17500, rate, 24);
 	pilot_alpha = 1.f / (0.05f * rate);
@@ -1192,8 +1212,6 @@ void change_irate(int rate)
 	rds_step = cmplx(DSP::UnitCircle<float>::cos(19000, rate), -DSP::UnitCircle<float>::sin(19000, rate));
 	rds_lp.lowpass(2400, rate / rds_decim);
 	rds_spb = float(rate / rds_decim) / 1187.5f;
-		// the central difference of the pilot is 2 sin(w) times its cosine
-	quad_cos = 1.f / (2.f * DSP::UnitCircle<float>::sin(19000, rate));
 }
 
 void change_orate(int rate)
