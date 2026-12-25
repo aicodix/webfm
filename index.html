@@ -167,7 +167,7 @@ more noise, a ring means the carrier is not locked, and a shapeless cloud means 
 <figure>
 <canvas id="multiplex"></canvas>
 <div class="axis" id="mpx-axis"></div>
-<figcaption><b>Multiplex</b>: the demodulated signal from 0 to 100 kHz, behind its own wide filter whatever the audio uses, with the audio (L+R) up to 15 kHz,
+<figcaption><b>Multiplex</b>: the demodulated signal from 0 to 102.4 kHz, 100 Hz per pixel, behind its own wide filter whatever the audio uses, with the audio (L+R) up to 15 kHz,
 the pilot at 19 kHz, L&minus;R around 38 kHz and RDS at 57 kHz. 100 dB below the multiplex top, 0 dB is a tone at full deviation</figcaption>
 </figure>
 </div>
@@ -974,9 +974,10 @@ const rf_centre = axis("rf-axis", [
 	[0.5 + 0.5 / rf_span, "+0.5 MHz"], [0.5 + 1 / rf_span, "+1 MHz"]
 ])[2];
 
+const mpx_span = 102.4;
 axis("mpx-axis", [
-	[0, "0"], [0.075, "L+R"], [0.19, "19 kHz pilot"], [0.38, "38 kHz L\u2212R"],
-	[0.57, "57 kHz RDS"], [0.76, "76 kHz"], [1, "100 kHz"]
+	[0, "0"], [7.5 / mpx_span, "L+R"], [19 / mpx_span, "19 kHz pilot"], [38 / mpx_span, "38 kHz L\u2212R"],
+	[57 / mpx_span, "57 kHz RDS"], [76 / mpx_span, "76 kHz"], [100 / mpx_span, "100 kHz"]
 ]);
 
 var gains = [];

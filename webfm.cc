@@ -247,21 +247,17 @@ static const int SPECTROGRAM_HEIGHT = SPECTRUM_HEIGHT;
 Image<int, SPECTROGRAM_WIDTH, SPECTROGRAM_HEIGHT> spectrogram;
 
 // the demodulated multiplex from 0 to 100 kHz: audio, pilot, L-R and RDS
-static const int MPX_BINS = 2048;
 static const int MPX_WIDTH = SPECTRUM_WIDTH;
 static const int MPX_HEIGHT = SPECTRUM_HEIGHT;
 Image<int, MPX_WIDTH, MPX_HEIGHT> multiplex;
-DSP::FastFourierTransform<MPX_BINS, cmplx, -1> mpx_fwd;
-cmplx mpx_input[MPX_BINS], mpx_output[MPX_BINS];
-float mpx_window[MPX_BINS], mpx_pwr[MPX_BINS / 2];
-// with the Hann window, a sine of amplitude one gives a bin of MPX_BINS / 4
-const float mpx_scale = 1.f / ((MPX_BINS / 4.f) * (MPX_BINS / 4.f));
+// 100 Hz each, so the pilot and all its harmonics are in the middle of one
+static const int MPX_PIXEL = 100;
+float mpx_pwr[MPX_WIDTH];
 
 // fixed scales, the top set by a slider: the RF spectrum in dB of a full
 // scale tone at the ADC, the multiplex in dB of a tone at full deviation
 static const int RF_SPAN = 80, MPX_SPAN = 100;
 int rf_top = 0, mpx_top = 0;
-int mpx_pos;
 
 // goniometer: mono is vertical, left leans left, right leans right
 static const int STEREO_WIDTH = 256;
@@ -336,9 +332,6 @@ void setup_spectrum();
 
 void _start()
 {
-	DSP::Hann<float> hann;
-	for (int i = 0; i < MPX_BINS; ++i)
-		mpx_window[i] = hann(i, MPX_BINS);
 	for (int i = 0; i < BINS; ++i)
 		spectrogram.vline(i, rainbow((float)i/BINS));
 	setup_spectrum();
@@ -638,10 +631,12 @@ DSP::FastFourierTransform<AUDIO_BINS, cmplx, -1> audio_fwd;
 DSP::FastFourierTransform<960, cmplx, 1> audio_bwd48;
 DSP::FastFourierTransform<882, cmplx, 1> audio_bwd44;
 // Both demodulators in one FFT, the audio's as the real part and the wide one's
-// for RDS as the imaginary one: the spectrum of a real signal is symmetric, and
-// so they come apart again. Only the bins below 60 kHz are needed.
+// for RDS and the multiplex spectrum as the imaginary one: the spectrum of a real signal is symmetric, and
+// so they come apart again. Only the bins the picture shows are needed.
 cmplx audio_time[AUDIO_BINS], audio_both[AUDIO_BINS], audio_freq[AUDIO_BINS], wide_freq[AUDIO_BINS];
-static const int WIDE_EDGE = 60000 / AUDIO_SPACING;
+static const int MPX_BINS = MPX_PIXEL / AUDIO_SPACING;
+static const int WIDE_EDGE = MPX_WIDTH * MPX_BINS;
+static_assert(MPX_BINS == 2 && WIDE_EDGE < AUDIO_BINS / 2, "a pixel takes two bins");
 int audio_pos = AUDIO_HOP;
 // the lowpass, and with it the de-emphasis
 float audio_lowpass[AUDIO_EDGE + 1];
@@ -762,17 +757,33 @@ void plot_stereo(float l, float r)
 	corr_rr = DSP::lerp(corr_rr, r * r, alpha);
 }
 
+// The multiplex spectrum from the same bins, through a Hann window, again as
+// three of them. A pixel takes the power of the bin in its middle and half of the
+// two it shares with the pixels beside it, scaled so a sine of amplitude one in
+// the middle gives a power of one. Smoothed over about 40 ms.
+void measure_multiplex()
+{
+	const float scale = 1.f / (1.25f * (AUDIO_BINS / 2.f) * (AUDIO_BINS / 2.f));
+	auto power = [](int i) {
+		return norm(wide_freq[i] - 0.5f * ((i ? wide_freq[i - 1] : conj(wide_freq[1])) + wide_freq[i + 1]));
+	};
+	float below = power(1);
+	for (int x = 0; x < MPX_WIDTH; ++x) {
+		float above = power(MPX_BINS * x + 1);
+		mpx_pwr[x] = DSP::lerp(mpx_pwr[x], scale * (power(MPX_BINS * x) + 0.5f * (below + above)), 0.25f);
+		below = above;
+	}
+}
+
 void draw_multiplex()
 {
-		// show 0 to 100 kHz of the 0 to 150 kHz the decimated rate has
-	const int shown = MPX_BINS / 2 * 2 / 3;
 	float dB_max = mpx_top, dB_min = mpx_top - MPX_SPAN;
 	multiplex.fill(draw_color);
 		// pilot, L-R carrier and RDS
 	for (int f = 19000; f <= 76000; f += 19000)
-		multiplex.vline(f * MPX_WIDTH / 100000, 0xff7f7f7f);
+		multiplex.vline(f / MPX_PIXEL, 0xff7f7f7f);
 	for (int x = 0; x < MPX_WIDTH; ++x) {
-		mpx_dB[x] = decibel(mpx_pwr[x * shown / MPX_WIDTH] + 1e-30f);
+		mpx_dB[x] = decibel(mpx_pwr[x] + 1e-30f);
 		if (hold_wait <= 0) {
 			mpx_hold[x](mpx_dB[x]);
 			mpx_low[x] = mpx_hold[x].minimum();
@@ -1072,6 +1083,7 @@ void produce_audio()
 {
 	audio_fwd(audio_both, audio_time);
 	audio_split();
+	measure_multiplex();
 	rds_block_in();
 	audio_take(audio_main, 0, cmplx(1.f, 0.f));
 	cmplx turn, step;
@@ -1123,13 +1135,6 @@ void produce_output()
 	for (int i = 0; i < STATION; ++i) {
 		float phase = demod(station[i]);
 		float multiplex = demod_mpx(wide[i]);
-		mpx_input[mpx_pos] = cmplx(mpx_window[mpx_pos] * multiplex, 0.f);
-		if (++mpx_pos >= MPX_BINS) {
-			mpx_pos = 0;
-			mpx_fwd(mpx_output, mpx_input);
-			for (int k = 0; k < MPX_BINS / 2; ++k)
-				mpx_pwr[k] = DSP::lerp(mpx_pwr[k], mpx_scale * norm(mpx_output[k]), 0.2f);
-		}
 		if (!mono) {
 			float pilot = bandpass(phase), g = guard(phase);
 			pilot_pwr = DSP::lerp(pilot_pwr, pilot * pilot, pilot_alpha);
