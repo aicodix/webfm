@@ -303,7 +303,12 @@ function on_message(e) {
 	}
 }
 
-const context = new AudioContext();
+	// the module makes these rates, for any other the browser converts from 48 kHz
+let context = new AudioContext();
+if (![44100, 48000, 88200, 96000, 176400, 192000].includes(context.sampleRate)) {
+	context.close();
+	context = new AudioContext({ sampleRate: 48000 });
+}
 const channel = new MessageChannel();
 
 function start_audio() {

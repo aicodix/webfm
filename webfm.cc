@@ -72,7 +72,6 @@ int cur_irate = 0;
 // after the front end, where the demodulators run
 int cur_srate = 0;
 int cur_orate = 0;
-int cur_ipos = 0;
 int cur_opos = 0;
 int cur_knee = 15000;
 int cur_cutoff = 100000;
@@ -624,12 +623,6 @@ DSP::Biquad<float, float> guard;
 float pilot_pwr, guard_pwr, pilot_alpha;
 bool pilot_found;
 static constexpr float PILOT_FOUND = 6.31f, PILOT_LOST = 3.16f;
-// The pilot as the audio demodulator gives it, tracked by a loop about 20 Hz
-// wide at the rate of RDS, against the 19 kHz oscillator of RDS. The loop is of
-// second order, so an offset of the pilot, from the station or from the crystal
-// of the dongle, leaves no phase error, which twice would be in the 38 kHz.
-// From it come a clean sine and cosine for L-R, where switching with a square
-// wave also brings in what is around 114 kHz.
 // a triangle over this block and the one before
 struct Triangle
 {
@@ -647,31 +640,104 @@ struct Triangle
 		return sum;
 	}
 };
-Triangle track_acc;
-cmplx track_lp1, track_lp2, track_carrier(1.f, 0.f);
-float track_freq;
-static constexpr float TRACK_ALPHA = 0.003f, TRACK_BETA = 0.0000045f;
-DSP::EMA<cmplx, float> deemp, bias;
-// From the station's rate to the sound card's, whatever it is: a sinc with a
-// Kaiser window, flat to 15 kHz and 80 dB down at the pilot, with its taps for
-// AUDIO_PHASES places between two samples, and between those a straight line.
-static const int AUDIO_TAPS = 376, AUDIO_PHASES = 64;
-float audio_table[AUDIO_PHASES + 1][AUDIO_TAPS];
-// L+R, L-R and the quadrature of L-R: the end of the block before, then this one
-float audio_main[AUDIO_TAPS + STATION], audio_side[AUDIO_TAPS + STATION], audio_quad[AUDIO_TAPS + STATION];
+// The audio leaves the demodulator by fast convolution too. The bins are 50 Hz
+// apart, so the pilot is on one, and L-R around 38 kHz comes down by taking its
+// bins from there. The hop is 190 cycles of the pilot, so its bin stands still
+// from block to block, but for what the station and the crystal of the dongle
+// are off, and one product with its square turns L-R into place. The inverse
+// FFT is as short as the rate of the sound card needs.
+static const int AUDIO_BINS = 6000, AUDIO_HOP = AUDIO_BINS / 2;
+static const int AUDIO_SPACING = 50, PILOT_BIN = 19000 / AUDIO_SPACING;
+static_assert(PILOT_BIN % 2 == 0 && AUDIO_BINS % 4 == 0, "the pilot must stand still from hop to hop");
+// flat to 15 kHz and 80 dB down from 18 kHz on
+static const int AUDIO_EDGE = 18000 / AUDIO_SPACING, AUDIO_TAPS = 501;
+DSP::FastFourierTransform<AUDIO_BINS, cmplx, -1> audio_fwd;
+DSP::FastFourierTransform<960, cmplx, 1> audio_bwd48;
+DSP::FastFourierTransform<882, cmplx, 1> audio_bwd44;
+cmplx audio_time[AUDIO_BINS], audio_freq[AUDIO_BINS];
+int audio_pos = AUDIO_HOP;
+// the lowpass, and with it the de-emphasis
+float audio_lowpass[AUDIO_EDGE + 1];
+cmplx audio_response[2 * AUDIO_EDGE + 1];
+// the size of the inverse FFT, and how many of them, each a part of a sample
+// later, make up the higher rates
+int audio_size = 960, audio_parts = 1;
+static const int AUDIO_PARTS = 4;
+cmplx audio_main[AUDIO_PARTS][960], audio_side[AUDIO_PARTS][960];
+DSP::EMA<cmplx, float> bias;
 
-void audio_filter(int rate)
+void audio_filter()
 {
-	const int length = AUDIO_PHASES * AUDIO_TAPS + 1;
 	DSP::Kaiser<float> window(2.5f);
-	DSP::LowPass2<float> sinc(17000 / 100, rate / 100 * AUDIO_PHASES);
-	for (int p = 0; p <= AUDIO_PHASES; ++p) {
-		float sum = 0.f;
-		for (int k = 0; k < AUDIO_TAPS; ++k)
-			sum += audio_table[p][k] = window(AUDIO_PHASES * k + p, length) * sinc(AUDIO_PHASES * k + p, length);
-		for (int k = 0; k < AUDIO_TAPS; ++k)
-			audio_table[p][k] /= sum;
+	DSP::LowPass2<float> sinc(16500, AUDIO_BINS * AUDIO_SPACING);
+	float sum = 0.f;
+	for (int i = 0; i < AUDIO_TAPS; ++i)
+		sum += window(i, AUDIO_TAPS) * sinc(i, AUDIO_TAPS);
+	static cmplx taps[AUDIO_BINS];
+	for (int i = 0; i < AUDIO_TAPS; ++i)
+		taps[(i - AUDIO_TAPS / 2 + AUDIO_BINS) % AUDIO_BINS] =
+			cmplx(window(i, AUDIO_TAPS) * sinc(i, AUDIO_TAPS) / (sum * AUDIO_BINS), 0.f);
+	audio_fwd(audio_freq, taps);
+	for (int i = 0; i <= AUDIO_EDGE; ++i)
+		audio_lowpass[i] = audio_freq[i].real();
+}
+
+// the RC of the radios the station has its emphasis for, exactly: a one-pole
+// filter at the rate of the sound card has up to 1.7 dB too much at 15 kHz
+void audio_deemphasis(int knee)
+{
+	for (int i = -AUDIO_EDGE; i <= AUDIO_EDGE; ++i) {
+		float x = float(i * AUDIO_SPACING) / knee;
+		audio_response[AUDIO_EDGE + i] = (audio_lowpass[abs(i)] / (1.f + x * x)) * cmplx(1.f, -x);
 	}
+}
+
+// the audio around the given bin, at the rate of the sound card
+void audio_take(cmplx (*out)[960], int bin, cmplx turn)
+{
+	static cmplx freq[960];
+	for (int part = 0; part < audio_parts; ++part) {
+		for (int i = AUDIO_EDGE; i < audio_size - AUDIO_EDGE; ++i)
+			freq[i] = cmplx(0.f, 0.f);
+		for (int i = -AUDIO_EDGE; i <= AUDIO_EDGE; ++i) {
+			cmplx tmp = audio_response[AUDIO_EDGE + i] * (turn * audio_freq[(bin + i + AUDIO_BINS) % AUDIO_BINS]);
+			if (part)
+				tmp *= cmplx(DSP::UnitCircle<float>::cos(i * part, audio_size * audio_parts),
+					DSP::UnitCircle<float>::sin(i * part, audio_size * audio_parts));
+			freq[i < 0 ? i + audio_size : i] = tmp;
+		}
+		if (audio_size == 882)
+			audio_bwd44(out[part], freq);
+		else
+			audio_bwd48(out[part], freq);
+	}
+}
+
+// The pilot in the middle of the block, through a Hann window, as three bins,
+// so the audio does not leak into it. It turns by what it is off between two
+// blocks, which hardly changes, so that is a mean over half a second, and along
+// it the phase is smoothed over a few blocks. Both are running means at first, so
+// it is right at once.
+cmplx pilot_phasor, pilot_last, pilot_turns, pilot_step(1.f, 0.f);
+int pilot_count;
+
+void pilot_restart()
+{
+	pilot_count = 0;
+	pilot_phasor = pilot_last = pilot_turns = cmplx(0.f, 0.f);
+	pilot_step = cmplx(1.f, 0.f);
+}
+
+void track_pilot()
+{
+	cmplx pilot = audio_freq[PILOT_BIN] - 0.5f * (audio_freq[PILOT_BIN - 1] + audio_freq[PILOT_BIN + 1]);
+	pilot_count = min(pilot_count + 1, 1000);
+	pilot_turns = DSP::lerp(pilot_turns, pilot * conj(pilot_last), 1.f / min(pilot_count, 50));
+	pilot_last = pilot;
+	float length = abs(pilot_turns);
+	if (length > 0.f)
+		pilot_step = pilot_turns / length;
+	pilot_phasor = DSP::lerp(pilot_phasor * pilot_step, pilot, 1.f / min(pilot_count, 4));
 }
 
 
@@ -736,7 +802,7 @@ void draw_stereo()
 // Automatic stereo blend: the quadrature of the 38 kHz subcarrier carries
 // nothing from the station, so after the same filters as L-R it measures the
 // noise in L-R. Compared with the power of L+R, the stereo width follows.
-DSP::EMA<float, float> quad_deemp, quad_bias;
+DSP::EMA<float, float> quad_bias;
 float main_pwr, noise_pwr, blend_gain = 0.f, blend_alpha, blend_fast, blend_slow;
 // the meter ignores the first half second after starting, tuning or changing
 // the mode, as the filters settle, and then starts with a running mean
@@ -944,26 +1010,7 @@ void rds_sample(cmplx x, cmplx p)
 // the pilot accumulated over the block: a sine of the pilot's phase is
 // (e^jx - e^-jx) / 2j, so the oscillator leaves a phasor of half its
 // amplitude, turned by -90 degrees
-void track_pilot(cmplx p)
-{
-	cmplx z = p * conj(track_carrier);
-		// loud audio leaks through the accumulating, far stronger than the
-		// pilot, so it goes first, with two poles at 300 Hz, too fast for the
-		// loop to notice: normalizing is not linear and would let it in
-	track_lp1 = DSP::lerp(track_lp1, z, 0.1f);
-	track_lp2 = DSP::lerp(track_lp2, track_lp1, 0.1f);
-		// normalized by the phasor itself, so without a pilot noise does not
-		// throw it around, and it pulls in from any phase
-	float err = track_lp2.imag() / (abs(track_lp2) + 1e-20f);
-		// 20 Hz either side, far more than any pilot is off
-	const float limit = 6.2831853f * 20.f / RDS_RATE;
-	track_freq = min(max(track_freq + TRACK_BETA * err, -limit), limit);
-	float d = track_freq + TRACK_ALPHA * err;
-	track_carrier *= cmplx(1.f - 0.5f * d * d, d);
-	track_carrier /= abs(track_carrier);
-}
-
-void rds_input(float mpx, float audio)
+void rds_input(float mpx)
 {
 	// at 19 kHz, so its cube at 57 kHz is in step with the cube of the pilot
 	rds_osc *= rds_step;
@@ -973,12 +1020,10 @@ void rds_input(float mpx, float audio)
 	}
 	float place = (rds_pos + 0.5f) / rds_decim;
 	pilot_acc(mpx * rds_osc, place);
-	track_acc(audio * rds_osc, place);
 	rds_acc(mpx * (rds_osc * rds_osc * rds_osc), place);
 	if (++rds_pos >= rds_decim) {
 		rds_pos = 0;
 		rds_sample(rds_acc.finish(rds_decim), pilot_acc.finish(rds_decim));
-		track_pilot(track_acc.finish(rds_decim));
 	}
 }
 
@@ -1020,6 +1065,43 @@ void draw_constellation()
 	}
 }
 
+void produce_audio()
+{
+	audio_fwd(audio_freq, audio_time);
+	audio_take(audio_main, 0, cmplx(1.f, 0.f));
+	cmplx turn, step;
+	if (!mono) {
+		track_pilot();
+			// twice the pilot's phase, and L-R is on the sine
+		cmplx unit = pilot_phasor / (abs(pilot_phasor) + 1e-20f);
+		turn = cmplx(0.f, -2.f) * conj(unit * unit);
+		audio_take(audio_side, 2 * PILOT_BIN, turn);
+			// it turns twice as fast as the pilot, so from half a hop before
+			// the middle, where the output starts, by one step of the pilot
+		float each = -2.f * DSP::atan2(pilot_step.imag(), pilot_step.real()) / (audio_parts * audio_size / 2);
+		step = cmplx(1.f - 0.5f * each * each, each);
+		turn = pilot_step;
+	}
+		// the first and the last quarter are for the filter
+	for (int i = audio_parts * audio_size / 4; i < audio_parts * audio_size * 3 / 4; ++i) {
+		float level = audio_main[i % audio_parts][i / audio_parts].real();
+		cmplx side(0.f, 0.f);
+		if (!mono) {
+			side = turn * audio_side[i % audio_parts][i / audio_parts];
+			turn *= step;
+		}
+		cmplx tmp(level + side.real(), level - side.real());
+		tmp -= bias(tmp);
+		float quad = side.imag();
+		quad -= quad_bias(quad);
+		if (!mono)
+			tmp = stereo_blend(tmp, quad);
+		samples[cur_opos] = tmp;
+		plot_stereo(tmp.real(), tmp.imag());
+		cur_opos = min(cur_opos+1, SAMPLES-1);
+	}
+}
+
 void produce_output()
 {
 		// the station's filters, both from the one FFT, as the RF spectrum
@@ -1036,9 +1118,7 @@ void produce_output()
 	for (int i = 0; i < STATION; ++i) {
 		float phase = demod(station[i]);
 		float multiplex = demod_mpx(wide[i]);
-			// the pilot's sine and minus j times its cosine
-		cmplx turn = track_carrier * conj(rds_osc * rds_step);
-		rds_input(multiplex, phase);
+		rds_input(multiplex);
 		mpx_input[mpx_pos] = cmplx(mpx_window[mpx_pos] * multiplex, 0.f);
 		if (++mpx_pos >= MPX_BINS) {
 			mpx_pos = 0;
@@ -1046,54 +1126,18 @@ void produce_output()
 			for (int k = 0; k < MPX_BINS / 2; ++k)
 				mpx_pwr[k] = DSP::lerp(mpx_pwr[k], mpx_scale * norm(mpx_output[k]), 0.2f);
 		}
-		float side = 0.f, quad = 0.f;
 		if (!mono) {
-			float sine = turn.real(), cosine = -turn.imag();
 			float pilot = bandpass(phase), g = guard(phase);
 			pilot_pwr = DSP::lerp(pilot_pwr, pilot * pilot, pilot_alpha);
 			guard_pwr = DSP::lerp(guard_pwr, g * g, pilot_alpha);
-			side = 4.f * sine * cosine * phase;
-			quad = 2.f * (cosine * cosine - sine * sine) * phase;
 		}
-		audio_main[AUDIO_TAPS + i] = phase;
-		audio_side[AUDIO_TAPS + i] = side;
-		audio_quad[AUDIO_TAPS + i] = quad;
-	}
-	for (int i = 0; i < STATION; ++i) {
-		cur_ipos += cur_orate;
-		if (cur_ipos < cur_srate)
-			continue;
-		cur_ipos -= cur_srate;
-			// how far before this sample the output is
-		float before = float(cur_ipos) / cur_orate;
-		float place = (1.f - before) * AUDIO_PHASES;
-		int phase = min(int(place), AUDIO_PHASES - 1);
-		float part = place - phase;
-		const float *row = audio_table[phase], *next = audio_table[phase + 1];
-			// the newest sample gets the first tap
-		const float *m = audio_main + AUDIO_TAPS + i, *s = audio_side + AUDIO_TAPS + i, *q = audio_quad + AUDIO_TAPS + i;
-		float level = 0.f, side = 0.f, quad = 0.f;
-		for (int k = 0; k < AUDIO_TAPS; ++k) {
-			float tap = row[k] + part * (next[k] - row[k]);
-			level += tap * m[-k];
-			side += tap * s[-k];
-			quad += tap * q[-k];
+		audio_time[audio_pos] = cmplx(phase, 0.f);
+		if (++audio_pos >= AUDIO_BINS) {
+			produce_audio();
+			for (int k = 0; k < AUDIO_HOP; ++k)
+				audio_time[k] = audio_time[AUDIO_HOP + k];
+			audio_pos = AUDIO_HOP;
 		}
-		cmplx tmp(level + side, level - side);
-		tmp = deemp(tmp);
-		tmp -= bias(tmp);
-		quad = quad_deemp(quad);
-		quad -= quad_bias(quad);
-		if (!mono)
-			tmp = stereo_blend(tmp, quad);
-		samples[cur_opos] = tmp;
-		plot_stereo(tmp.real(), tmp.imag());
-		cur_opos = min(cur_opos+1, SAMPLES-1);
-	}
-	for (int i = 0; i < AUDIO_TAPS; ++i) {
-		audio_main[i] = audio_main[STATION + i];
-		audio_side[i] = audio_side[STATION + i];
-		audio_quad[i] = audio_quad[STATION + i];
 	}
 }
 
@@ -1186,6 +1230,7 @@ void tuned()
 		blend_gain = 0.f;
 	pilot_found = false;
 	pilot_pwr = guard_pwr = 0.f;
+	pilot_restart();
 	rds_llr_count = -RDS_SETTLE;
 	rds_square_count = -RDS_RATE / 5;
 	rds_point_count = 0;
@@ -1390,7 +1435,8 @@ void change_irate(int rate)
 	demod.bandwidth(150000.f / cur_srate);
 	select_mpx.lowpass(MPX_CUTOFF, rate);
 	demod_mpx.bandwidth(150000.f / cur_srate);
-	audio_filter(cur_srate);
+	audio_filter();
+	audio_deemphasis(cur_knee);
 	bandpass.bandpass(19000, cur_srate, 24);
 	guard.bandpass(17500, cur_srate, 24);
 	pilot_alpha = 1.f / (0.05f * cur_srate);
@@ -1403,9 +1449,10 @@ void change_irate(int rate)
 void change_orate(int rate)
 {
 	cur_orate = rate;
-	deemp.cutoff(cur_knee, rate);
+		// 44.1 or 48 kHz, or two or four times that, the page asks for no other
+	audio_size = rate % 48000 ? 882 : 960;
+	audio_parts = min(max(rate / (AUDIO_SPACING * audio_size), 1), AUDIO_PARTS);
 	bias.cutoff(30, rate);
-	quad_deemp.cutoff(cur_knee, rate);
 	quad_bias.cutoff(30, rate);
 	blend_alpha = 1.f / (2.f * rate);
 	blend_fast = 1.f / (0.3f * rate);
@@ -1427,8 +1474,7 @@ void change_region(int region)
 	default:
 		cur_knee = 15000;
 	}
-	deemp.cutoff(cur_knee, cur_orate);
-	quad_deemp.cutoff(cur_knee, cur_orate);
+	audio_deemphasis(cur_knee);
 }
 
 void change_type(int type)
@@ -1457,6 +1503,7 @@ void change_type(int type)
 			mono = false;
 			blend = true;
 	}
+	pilot_restart();
 	select.lowpass(cur_cutoff, cur_irate);
 	blend_restart();
 }
