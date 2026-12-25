@@ -378,7 +378,7 @@ void set_view(int view, int marker)
 
 // When the blocks from where the dongle went arrive depends on the USB stack,
 // so it is seen in the RF spectrum: after a move by hz, a block looks like the
-// one before moved by hz. The worker announces each move as it is made, with
+// last one before it moved by hz. The worker announces each move as it is made, with
 // the station's shift from there, and the first block that shows it, or a
 // few moves at once, takes their shift and moves the picture back, before the
 // demodulators. A move too small to tell stays until the worker gives up and
@@ -419,6 +419,7 @@ void apply_moves(int count)
 	}
 	moves -= count;
 	moves_seen += count;
+	have_last = false;
 }
 
 // how many moves the module took since the last call
@@ -465,6 +466,10 @@ void detect_moves()
 		if (best && best_difference < 0.8f * still)
 			apply_moves(best);
 	}
+		// while waiting for a move the last block from before it is kept, as
+		// the move can come in the middle of a block, which looks like neither
+	if (moves && have_last)
+		return;
 	for (int b = 0; b < BINS; ++b)
 		dB_last[b] = dB_rf[b];
 	have_last = true;
