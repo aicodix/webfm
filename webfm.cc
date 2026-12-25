@@ -5,6 +5,7 @@ Copyright 2019 Ahmet Inan <inan@aicodix.de>
 */
 
 #include "quirks.hh"
+#include "atan2.hh"
 #include "complex.hh"
 #include "webfm.hh"
 #include "log2.hh"
@@ -25,7 +26,6 @@ static const int BINS = 1024;
 static const int INPUT = 32768;
 unsigned char buffer[2 * INPUT];
 cmplx samples[SAMPLES];
-cmplx input[INPUT];
 cmplx output[BINS];
 float dB_rf[BINS];
 DSP::FastFourierTransform<BINS, cmplx, -1> fwd;
@@ -40,13 +40,30 @@ static const int TAPS = 3;
 DSP::Hann<float> rf_hann;
 DSP::LowPass2<float> rf_lowpass(1, BINS);
 DSP::Coeffs<TAPS * BINS, float, true> rf_window(&rf_hann, &rf_lowpass);
-// the last TAPS-1 times BINS samples of the block before, then this block
-cmplx rf_hist[(TAPS - 1) * BINS + INPUT], rf_folded[BINS];
+cmplx rf_folded[BINS];
+
+// The station goes from the dongle's rate to an eighth of it, 300 kHz, by fast
+// convolution: one FFT over the block and OVERLAP samples before it, of which
+// only the bins around the station are taken, times a filter, and a short FFT
+// back. So the filter can be long, with a linear phase, which the distortion of
+// FM needs, and steep against the stations beside it, and costs nothing more.
+static const int DECIMATE = 8;
+static const int OVERLAP = INPUT / 4;
+static const int FRONT_BINS = INPUT + OVERLAP;
+static const int STATION_BINS = FRONT_BINS / DECIMATE;
+static const int STATION = INPUT / DECIMATE;
+DSP::FastFourierTransform<FRONT_BINS, cmplx, -1> front_fwd;
+DSP::FastFourierTransform<STATION_BINS, cmplx, 1> front_bwd;
+// the end of the blocks before, then this block, for the RF spectrum too
+cmplx front_hist[FRONT_BINS], front_freq[FRONT_BINS];
+cmplx station_freq[STATION_BINS], station_time[STATION_BINS];
 float rf_pwr[BINS];
 
 bool show_rainbow = true;
 int draw_color = 0;
 int cur_irate = 0;
+// after the front end, where the demodulators run
+int cur_srate = 0;
 int cur_orate = 0;
 int cur_ipos = 0;
 int cur_opos = 0;
@@ -224,7 +241,6 @@ static const int SPECTROGRAM_HEIGHT = SPECTRUM_HEIGHT;
 Image<int, SPECTROGRAM_WIDTH, SPECTROGRAM_HEIGHT> spectrogram;
 
 // the demodulated multiplex from 0 to 100 kHz: audio, pilot, L-R and RDS
-static const int MPX_DECIMATE = 8;
 static const int MPX_BINS = 2048;
 static const int MPX_WIDTH = SPECTRUM_WIDTH;
 static const int MPX_HEIGHT = SPECTRUM_HEIGHT;
@@ -239,7 +255,7 @@ const float mpx_scale = 1.f / ((MPX_BINS / 4.f) * (MPX_BINS / 4.f));
 // scale tone at the ADC, the multiplex in dB of a tone at full deviation
 static const int RF_SPAN = 80, MPX_SPAN = 100;
 int rf_top = 0, mpx_top = 0;
-int mpx_pos, mpx_count, mpx_shown;
+int mpx_pos;
 
 // goniometer: mono is vertical, left leans left, right leans right
 static const int STEREO_WIDTH = 256;
@@ -325,24 +341,19 @@ cmplx convert(unsigned char *inp)
 	return scale * cmplx(real - bias, imag - bias);
 }
 
-// The station need not be where the dongle is tuned: it is shifted to the
-// middle before the demodulators, while the RF spectrum shows the dongle's
-// band around its centre, with the station as a rectangle as wide as the IF
-// filter, and a line at its frequency.
+// The station need not be where the dongle is tuned: the front end takes it from
+// where it is, while the RF spectrum shows the dongle's band around its centre,
+// with the station as a rectangle as wide as the IF filter, and a line at its
+// frequency.
 int shift_hz;
-cmplx shift_osc(1.f, 0.f), shift_step(1.f, 0.f);
-
-void shift_steps()
-{
-	if (cur_irate)
-		shift_step = cmplx(DSP::UnitCircle<float>::cos(shift_hz, cur_irate), -DSP::UnitCircle<float>::sin(shift_hz, cur_irate));
-}
+// the shift in bins of 58.6 Hz, less than what the carriers are off anyway, and
+// where its oscillator is at the first sample a block gives, in tenths of a turn
+int front_turn;
 
 // the station hz above the dongle's centre, or below for a negative hz
 void set_shift(int hz)
 {
 	shift_hz = hz;
-	shift_steps();
 }
 
 // While the dongle moves, the blocks in flight still come from where it was,
@@ -459,19 +470,80 @@ void detect_moves()
 	have_last = true;
 }
 
-DSP::BiquadCascade<cmplx, float, 2> iflp;
-// no normalizing before the demodulators, as they divide by the power: scaling
-// I and Q apart and taking the DC out of each distorts the station. What DC is
-// left is a spike in the middle of the RF spectrum, so with the dongle beside
-// the station it does no harm.
-DSP::FMD5<cmplx> demod;
+// The IF filter: flat to the cutoff and 80 dB down IF_EDGE above it, a sinc with
+// a Kaiser window. Symmetric around zero, so its spectrum is real.
+static const int IF_EDGE = 20000, IF_TAPS = 601;
+static_assert(IF_TAPS / 2 <= OVERLAP / 2, "the filter must fit in the overlap");
+struct Selector
+{
+	float response[STATION_BINS];
+	void lowpass(int cutoff, int rate)
+	{
+		DSP::Kaiser<float> window(2.5f);
+		DSP::LowPass2<float> sinc((cutoff + IF_EDGE / 2) / 100, rate / 100);
+		for (int i = 0; i < FRONT_BINS; ++i)
+			front_time()[i] = cmplx(0.f, 0.f);
+		float sum = 0.f;
+		for (int i = 0; i < IF_TAPS; ++i)
+			sum += window(i, IF_TAPS) * sinc(i, IF_TAPS);
+		for (int i = 0; i < IF_TAPS; ++i)
+			front_time()[(i - IF_TAPS / 2 + FRONT_BINS) % FRONT_BINS] =
+				cmplx(window(i, IF_TAPS) * sinc(i, IF_TAPS) / (sum * FRONT_BINS), 0.f);
+		front_fwd(front_freq, front_time());
+		for (int i = 0; i < STATION_BINS; ++i)
+			response[i] = front_freq[i < STATION_BINS / 2 ? i : FRONT_BINS - STATION_BINS + i].real();
+	}
+	// only while the filter changes
+	static cmplx *front_time()
+	{
+		static cmplx time[FRONT_BINS];
+		return time;
+	}
+	// the station around the given bin, turned by tenths of a turn
+	const cmplx *operator()(int bin, int tenths)
+	{
+		cmplx turn(DSP::UnitCircle<float>::cos(tenths, 10), DSP::UnitCircle<float>::sin(tenths, 10));
+		for (int i = 0; i < STATION_BINS; ++i) {
+			int k = (i < STATION_BINS / 2 ? i : i - STATION_BINS) + bin;
+			station_freq[i] = response[i] * (turn * front_freq[(k + FRONT_BINS) % FRONT_BINS]);
+		}
+		front_bwd(station_time, station_freq);
+			// half of the overlap before and half after are for the filter
+		return station_time + OVERLAP / 2 / DECIMATE;
+	}
+};
+// The phase from each sample to the next, by its real angle: at this rate the
+// station turns by up to a quarter between two, too much to take the sine for
+// the angle. The difference is the mean of the frequency between the samples,
+// which loses 0.5 dB at 53 kHz, and with it stereo separation, so five taps
+// make it flat again, to 0.002 dB at 53 kHz and 0.2 dB at 100 kHz.
+struct Discriminator
+{
+	DSP::FMD3<cmplx> demod;
+	float x[5];
+	void bandwidth(float bw)
+	{
+		demod.bandwidth(bw);
+	}
+	float operator()(cmplx iq)
+	{
+		static constexpr float A = 0.04033576f, B = 0.00699436f;
+		for (int i = 4; i; --i)
+			x[i] = x[i - 1];
+		x[0] = demod(iq);
+		return (1.f + 2.f * A + 6.f * B) * x[2] - (A + 4.f * B) * (x[1] + x[3]) + B * (x[0] + x[4]);
+	}
+};
+Selector select;
+Discriminator demod;
+cmplx station[STATION];
 // A second demodulator for the multiplex spectrum and RDS, behind an IF filter
 // wide enough for all an FM station sends, 75 kHz of deviation and RDS at 57 kHz,
 // whatever the audio uses: with its 25 kHz for NFM there was no RDS at all, and
 // even its 100 kHz for WFM cut the RDS sidebands at loud passages.
 static const int MPX_CUTOFF = 130000;
-DSP::BiquadCascade<cmplx, float, 2> iflp_mpx;
-DSP::FMD5<cmplx> demod_mpx;
+Selector select_mpx;
+Discriminator demod_mpx;
 DSP::Biquad<float, float> bandpass;
 // the pilot against the empty guard band below it, at 17.5 kHz: about 12 dB
 // with any pilot, as the bandpass at 19 kHz leaks that much into the other,
@@ -485,14 +557,50 @@ static constexpr float PILOT_FOUND = 6.31f, PILOT_LOST = 3.16f;
 // second order, so an offset of the pilot, from the station or from the crystal
 // of the dongle, leaves no phase error, which twice would be in the 38 kHz.
 // From it come a clean sine and cosine for L-R, where switching with a square
-// wave also brings in what is around 114 kHz, and the pilot itself, to be
-// subtracted instead of notched, which would turn the phase of L-R.
-cmplx track_acc, track_lp1, track_lp2, track_carrier(1.f, 0.f);
-float track_freq, track_amp;
+// wave also brings in what is around 114 kHz.
+// a triangle over this block and the one before
+struct Triangle
+{
+	cmplx rise, fall, last;
+	void operator()(cmplx x, float place)
+	{
+		rise += place * x;
+		fall += (1.f - place) * x;
+	}
+	cmplx finish(int length)
+	{
+		cmplx sum = (last + fall) / float(length);
+		last = rise;
+		rise = fall = cmplx(0.f, 0.f);
+		return sum;
+	}
+};
+Triangle track_acc;
+cmplx track_lp1, track_lp2, track_carrier(1.f, 0.f);
+float track_freq;
 static constexpr float TRACK_ALPHA = 0.003f, TRACK_BETA = 0.0000045f;
-DSP::BiquadCascade<cmplx, float, 4> aalp;
 DSP::EMA<cmplx, float> deemp, bias;
-DSP::BiquadCascade<float, float, 4> mpxlp;
+// From the station's rate to the sound card's, whatever it is: a sinc with a
+// Kaiser window, flat to 15 kHz and 80 dB down at the pilot, with its taps for
+// AUDIO_PHASES places between two samples, and between those a straight line.
+static const int AUDIO_TAPS = 376, AUDIO_PHASES = 64;
+float audio_table[AUDIO_PHASES + 1][AUDIO_TAPS];
+// L+R, L-R and the quadrature of L-R: the end of the block before, then this one
+float audio_main[AUDIO_TAPS + STATION], audio_side[AUDIO_TAPS + STATION], audio_quad[AUDIO_TAPS + STATION];
+
+void audio_filter(int rate)
+{
+	const int length = AUDIO_PHASES * AUDIO_TAPS + 1;
+	DSP::Kaiser<float> window(2.5f);
+	DSP::LowPass2<float> sinc(17000 / 100, rate / 100 * AUDIO_PHASES);
+	for (int p = 0; p <= AUDIO_PHASES; ++p) {
+		float sum = 0.f;
+		for (int k = 0; k < AUDIO_TAPS; ++k)
+			sum += audio_table[p][k] = window(AUDIO_PHASES * k + p, length) * sinc(AUDIO_PHASES * k + p, length);
+		for (int k = 0; k < AUDIO_TAPS; ++k)
+			audio_table[p][k] /= sum;
+	}
+}
 
 
 float decibel(float power)
@@ -556,7 +664,6 @@ void draw_stereo()
 // Automatic stereo blend: the quadrature of the 38 kHz subcarrier carries
 // nothing from the station, so after the same filters as L-R it measures the
 // noise in L-R. Compared with the power of L+R, the stereo width follows.
-DSP::BiquadCascade<float, float, 4> quadlp;
 DSP::EMA<float, float> quad_deemp, quad_bias;
 float main_pwr, noise_pwr, blend_gain = 0.f, blend_alpha, blend_fast, blend_slow;
 // the meter ignores the first half second after starting, tuning or changing
@@ -607,24 +714,26 @@ cmplx stereo_blend(cmplx lr, float quad)
 // phase between them. Without a pilot, or when RDS is not locked to it, a
 // Costas loop takes out the phase and the small offset of the carrier, and
 // whichever of the two gives the clearer BPSK is used.
-// Accumulating 128 samples decimates 2.4 MHz to 18.75 kHz and puts nulls near
-// 38 and 76 kHz, the lowpass keeps the 2.4 kHz of RDS. A matched filter for the
-// biphase symbols, with early-late timing, gives the bits for the worker.
+// A triangle over 32 samples decimates 300 kHz to 18.75 kHz and puts double
+// nulls near 0, 19, 38 and 76 kHz, so neither the bass nor the pilot fold onto
+// RDS, and the lowpass keeps its 2.4 kHz. A matched filter for the biphase
+// symbols, with early-late timing, gives the bits for the worker.
 static const int RDS_BITS = 256;
 static const int RDS_RATE = 18750;
 // soft bits: positive for a zero, negative for a one, 32 for a typical clean bit
 signed char rds_bits[RDS_BITS];
 int rds_count;
-cmplx rds_osc(1.f, 0.f), rds_step, rds_acc, rds_carrier(1.f, 0.f);
+cmplx rds_osc(1.f, 0.f), rds_step, rds_carrier(1.f, 0.f);
+Triangle rds_acc, pilot_acc;
 // the pilot mixed down with the cube root of the oscillator, and smoothed, and
 // the square of RDS against its cube, over about half a second: BPSK squared
 // has a fixed phase, twice that of RDS against the pilot, as long as RDS is
 // locked to it, and a phase that turns or wanders when not, or without pilot
-cmplx pilot_acc, pilot_lp1, pilot_lp2, rds_square, rds_fine(1.f, 0.f);
+cmplx pilot_lp1, pilot_lp2, rds_square, rds_fine(1.f, 0.f);
 float rds_square_power;
 int rds_square_count = -RDS_RATE / 5;
 bool rds_by_pilot;
-int rds_decim = 128, rds_pos, rds_renorm;
+int rds_decim = 16, rds_pos, rds_renorm;
 DSP::BiquadCascade<cmplx, float, 2> rds_lp;
 float rds_freq, rds_power = 1.f;
 // the matched filter: the most recent half bit minus the half bit before it,
@@ -655,7 +764,11 @@ int rds_since;
 // is the injection at the transmitter, the same for a station whatever the
 // reception, quickly only after tuning.
 float rds_along, rds_across;
-int rds_llr_count;
+// They only start RDS_SETTLE bits after tuning, about 50 ms, and until then the
+// bits count as unknown: a burst while the filters settle would look like noise
+// for more than a second.
+static const int RDS_SETTLE = 60;
+int rds_llr_count = -RDS_SETTLE;
 // soft bits in units of 1/RDS_LLR_SCALE of an LLR, so the decoder's limits
 // mean the same probability on every station
 #ifndef RDS_LLR_SCALE
@@ -737,8 +850,10 @@ void rds_sample(cmplx x, cmplx p)
 			rds_since = 0;
 		}
 		rds_llr_count = min(rds_llr_count + 1, 1000);
-		rds_along = DSP::lerp(rds_along, y * y, 1.f / rds_llr_count);
-		rds_across = DSP::lerp(rds_across, symbol.imag() * symbol.imag(), 1.f / rds_llr_count);
+		if (rds_llr_count > 0) {
+			rds_along = DSP::lerp(rds_along, y * y, 1.f / rds_llr_count);
+			rds_across = DSP::lerp(rds_across, symbol.imag() * symbol.imag(), 1.f / rds_llr_count);
+		}
 		float noise = rds_across + 1e-20f;
 		float amp = sqrt(max(rds_along - rds_across, 0.01f * rds_along));
 		// differential: a one where the sign flips. The LLR of a symbol is
@@ -746,7 +861,7 @@ void rds_sample(cmplx x, cmplx p)
 		// not as their product, which trusts the bit too much when one symbol
 		// is strong and the other almost zero.
 		float soft = (y * rds_last < 0.f ? -1.f : 1.f) * min(abs(y), abs(rds_last));
-		float llr = 2.f * amp * soft / noise;
+		float llr = rds_llr_count > 0 ? 2.f * amp * soft / noise : 0.f;
 		if (rds_count < RDS_BITS)
 			rds_bits[rds_count++] = max(-127.f, min(127.f, nearbyint(RDS_LLR_SCALE * llr)));
 		rds_last = y;
@@ -765,7 +880,6 @@ void track_pilot(cmplx p)
 		// loop to notice: normalizing is not linear and would let it in
 	track_lp1 = DSP::lerp(track_lp1, z, 0.1f);
 	track_lp2 = DSP::lerp(track_lp2, track_lp1, 0.1f);
-	track_amp = DSP::lerp(track_amp, track_lp2.real(), 0.01f);
 		// normalized by the phasor itself, so without a pilot noise does not
 		// throw it around, and it pulls in from any phase
 	float err = track_lp2.imag() / (abs(track_lp2) + 1e-20f);
@@ -785,14 +899,14 @@ void rds_input(float mpx, float audio)
 		rds_renorm = 0;
 		rds_osc /= abs(rds_osc);
 	}
-	pilot_acc += mpx * rds_osc;
-	track_acc += audio * rds_osc;
-	rds_acc += mpx * (rds_osc * rds_osc * rds_osc);
+	float place = (rds_pos + 0.5f) / rds_decim;
+	pilot_acc(mpx * rds_osc, place);
+	track_acc(audio * rds_osc, place);
+	rds_acc(mpx * (rds_osc * rds_osc * rds_osc), place);
 	if (++rds_pos >= rds_decim) {
 		rds_pos = 0;
-		rds_sample(rds_acc / float(rds_decim), pilot_acc / float(rds_decim));
-		track_pilot(track_acc / float(rds_decim));
-		rds_acc = pilot_acc = track_acc = cmplx(0.f, 0.f);
+		rds_sample(rds_acc.finish(rds_decim), pilot_acc.finish(rds_decim));
+		track_pilot(track_acc.finish(rds_decim));
 	}
 }
 
@@ -836,76 +950,93 @@ void draw_constellation()
 
 void produce_output()
 {
-		// rounding would let the oscillator drift off the unit circle
-	shift_osc /= abs(shift_osc);
-	for (int i = 0; i < INPUT; ++i) {
-		cmplx station = input[i];
-		if (shift_hz) {
-			station *= shift_osc;
-			shift_osc *= shift_step;
-		}
-		cmplx iq = iflp(station);
-		float phase = demod(iq);
-		cmplx wide = iflp_mpx(station);
-		float multiplex = demod_mpx(wide);
+		// the station's filters, both from the one FFT
+	int bin = int(nearbyint(float(shift_hz) * (float(FRONT_BINS) / cur_irate)));
+	front_fwd(front_freq, front_hist);
+		// so the oscillator goes on from block to block, also when the shift
+		// changes: a tenth of a turn per bin over half of the overlap, where
+		// the output starts, and eight over the block, the other way around
+	int tenths = ((bin - front_turn) % 10 + 10) % 10;
+	front_turn = (front_turn + 8 * bin) % 10;
+	const cmplx *selected = select(bin, tenths);
+	for (int i = 0; i < STATION; ++i)
+		station[i] = selected[i];
+	const cmplx *wide = select_mpx(bin, tenths);
+	for (int i = 0; i < STATION; ++i) {
+		float phase = demod(station[i]);
+		float multiplex = demod_mpx(wide[i]);
 			// the pilot's sine and minus j times its cosine
 		cmplx turn = track_carrier * conj(rds_osc * rds_step);
 		rds_input(multiplex, phase);
-		float mpx = mpxlp(multiplex);
-		if (++mpx_count >= MPX_DECIMATE) {
-			mpx_count = 0;
-			mpx_input[mpx_pos] = cmplx(mpx_window[mpx_pos] * mpx, 0.f);
-			if (++mpx_pos >= MPX_BINS) {
-				mpx_pos = 0;
-				mpx_fwd(mpx_output, mpx_input);
-				for (int k = 0; k < MPX_BINS / 2; ++k)
-					mpx_pwr[k] = DSP::lerp(mpx_pwr[k], mpx_scale * norm(mpx_output[k]), 0.2f);
-			}
+		mpx_input[mpx_pos] = cmplx(mpx_window[mpx_pos] * multiplex, 0.f);
+		if (++mpx_pos >= MPX_BINS) {
+			mpx_pos = 0;
+			mpx_fwd(mpx_output, mpx_input);
+			for (int k = 0; k < MPX_BINS / 2; ++k)
+				mpx_pwr[k] = DSP::lerp(mpx_pwr[k], mpx_scale * norm(mpx_output[k]), 0.2f);
 		}
-		float sine = turn.real(), cosine = -turn.imag();
-		float level = phase - 2.f * track_amp * sine;
 		float side = 0.f, quad = 0.f;
 		if (!mono) {
+			float sine = turn.real(), cosine = -turn.imag();
 			float pilot = bandpass(phase), g = guard(phase);
 			pilot_pwr = DSP::lerp(pilot_pwr, pilot * pilot, pilot_alpha);
 			guard_pwr = DSP::lerp(guard_pwr, g * g, pilot_alpha);
-			side = 4.f * sine * cosine * level;
-			quad = 2.f * (cosine * cosine - sine * sine) * level;
+			side = 4.f * sine * cosine * phase;
+			quad = 2.f * (cosine * cosine - sine * sine) * phase;
+		}
+		audio_main[AUDIO_TAPS + i] = phase;
+		audio_side[AUDIO_TAPS + i] = side;
+		audio_quad[AUDIO_TAPS + i] = quad;
+	}
+	for (int i = 0; i < STATION; ++i) {
+		cur_ipos += cur_orate;
+		if (cur_ipos < cur_srate)
+			continue;
+		cur_ipos -= cur_srate;
+			// how far before this sample the output is
+		float before = float(cur_ipos) / cur_orate;
+		float place = (1.f - before) * AUDIO_PHASES;
+		int phase = min(int(place), AUDIO_PHASES - 1);
+		float part = place - phase;
+		const float *row = audio_table[phase], *next = audio_table[phase + 1];
+			// the newest sample gets the first tap
+		const float *m = audio_main + AUDIO_TAPS + i, *s = audio_side + AUDIO_TAPS + i, *q = audio_quad + AUDIO_TAPS + i;
+		float level = 0.f, side = 0.f, quad = 0.f;
+		for (int k = 0; k < AUDIO_TAPS; ++k) {
+			float tap = row[k] + part * (next[k] - row[k]);
+			level += tap * m[-k];
+			side += tap * s[-k];
+			quad += tap * q[-k];
 		}
 		cmplx tmp(level + side, level - side);
-		tmp = aalp(tmp);
-		quad = quadlp(quad);
-		if (cur_ipos >= cur_irate) {
-			tmp = deemp(tmp);
-			tmp -= bias(tmp);
-			quad = quad_deemp(quad);
-			quad -= quad_bias(quad);
-			if (!mono)
-				tmp = stereo_blend(tmp, quad);
-			samples[cur_opos] = tmp;
-			plot_stereo(tmp.real(), tmp.imag());
-			cur_opos = min(cur_opos+1, SAMPLES-1);
-			cur_ipos -= cur_irate;
-		}
-		cur_ipos += cur_orate;
+		tmp = deemp(tmp);
+		tmp -= bias(tmp);
+		quad = quad_deemp(quad);
+		quad -= quad_bias(quad);
+		if (!mono)
+			tmp = stereo_blend(tmp, quad);
+		samples[cur_opos] = tmp;
+		plot_stereo(tmp.real(), tmp.imag());
+		cur_opos = min(cur_opos+1, SAMPLES-1);
+	}
+	for (int i = 0; i < AUDIO_TAPS; ++i) {
+		audio_main[i] = audio_main[STATION + i];
+		audio_side[i] = audio_side[STATION + i];
+		audio_quad[i] = audio_quad[STATION + i];
 	}
 }
 
-
-
 void process_input()
 {
+	for (int i = 0; i < OVERLAP; ++i)
+		front_hist[i] = front_hist[INPUT + i];
 	for (int i = 0; i < INPUT; ++i)
-		input[i] = convert(buffer + 2 * i);
+		front_hist[OVERLAP + i] = convert(buffer + 2 * i);
 		// the RF spectrum first, to see whether the dongle moved, before the demodulators
 	for (int i = 0; i < BINS; ++i)
 		rf_pwr[i] = 0.f;
-	for (int i = 0; i < (TAPS - 1) * BINS; ++i)
-		rf_hist[i] = rf_hist[INPUT + i];
-	for (int i = 0; i < INPUT; ++i)
-		rf_hist[(TAPS - 1) * BINS + i] = input[i];
 	for (int k = 0; k < INPUT; k += BINS) {
-		const cmplx *rf_input = rf_hist + k;
+		const cmplx *rf_input = front_hist + OVERLAP - (TAPS - 1) * BINS + k;
 		for (int i = 0; i < BINS; ++i)
 			rf_folded[i] = rf_window[i] * rf_input[i];
 		for (int j = 1; j < TAPS; ++j)
@@ -999,7 +1130,7 @@ void tuned()
 		blend_gain = 0.f;
 	pilot_found = false;
 	pilot_pwr = guard_pwr = 0.f;
-	rds_llr_count = 0;
+	rds_llr_count = -RDS_SETTLE;
 	rds_square_count = -RDS_RATE / 5;
 	rds_point_count = 0;
 }
@@ -1198,21 +1329,19 @@ int output_count()
 void change_irate(int rate)
 {
 	cur_irate = rate;
-	iflp.lowpass(cur_cutoff, rate);
-	demod.bandwidth(150000.f / rate);
-	iflp_mpx.lowpass(MPX_CUTOFF, rate);
-	demod_mpx.bandwidth(150000.f / rate);
-	bandpass.bandpass(19000, rate, 24);
-	guard.bandpass(17500, rate, 24);
-	pilot_alpha = 1.f / (0.05f * rate);
-	aalp.lowpass(15000, rate);
-	quadlp.lowpass(15000, rate);
-	mpxlp.lowpass(100000, rate);
-	rds_decim = max(1, rate / RDS_RATE);
-	shift_steps();
-	rds_step = cmplx(DSP::UnitCircle<float>::cos(19000, rate), -DSP::UnitCircle<float>::sin(19000, rate));
-	rds_lp.lowpass(2400, rate / rds_decim);
-	rds_spb = float(rate / rds_decim) / 1187.5f;
+	cur_srate = rate / DECIMATE;
+	select.lowpass(cur_cutoff, rate);
+	demod.bandwidth(150000.f / cur_srate);
+	select_mpx.lowpass(MPX_CUTOFF, rate);
+	demod_mpx.bandwidth(150000.f / cur_srate);
+	audio_filter(cur_srate);
+	bandpass.bandpass(19000, cur_srate, 24);
+	guard.bandpass(17500, cur_srate, 24);
+	pilot_alpha = 1.f / (0.05f * cur_srate);
+	rds_decim = max(1, cur_srate / RDS_RATE);
+	rds_step = cmplx(DSP::UnitCircle<float>::cos(19000, cur_srate), -DSP::UnitCircle<float>::sin(19000, cur_srate));
+	rds_lp.lowpass(2400, cur_srate / rds_decim);
+	rds_spb = float(cur_srate / rds_decim) / 1187.5f;
 }
 
 void change_orate(int rate)
@@ -1272,7 +1401,7 @@ void change_type(int type)
 			mono = false;
 			blend = true;
 	}
-	iflp.lowpass(cur_cutoff, cur_irate);
+	select.lowpass(cur_cutoff, cur_irate);
 	blend_restart();
 }
 

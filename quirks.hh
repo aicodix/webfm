@@ -29,6 +29,10 @@ static inline float nearbyint(float a) { return __builtin_nearbyintf(a); }
 static inline double nearbyint(double a) { return __builtin_nearbyint(a); }
 namespace DSP { using ::nearbyint; }
 
+static inline float copysign(float a, float b) { return __builtin_copysignf(a, b); }
+static inline double copysign(double a, double b) { return __builtin_copysign(a, b); }
+namespace DSP { using ::copysign; }
+
 #define assert(expr) do {} while (0)
 
 #include <stdint.h>

@@ -82,6 +82,10 @@ make check                  # checks version.js against version.mjs
   dongle and the station are tuned separately, and the module shifts the
   station from where the dongle is, so tuning within the band moves only
   the shift
+- `webfm.cc`: the module. An FFT over each block of 2.4 MHz takes the station out
+  by fast convolution, down to 300 kHz, with long filters of linear phase, once
+  for the audio and once, wider, for the multiplex and RDS. The demodulators
+  run there, and a polyphase filter goes from there to the rate of the sound card
 - `audio.js`: an audio worklet that plays the samples and follows the clock
   drift between the dongle and the sound card
 - `e4000.js`, `r820t.js`, `rtl2832u.js`: tuner and USB drivers
